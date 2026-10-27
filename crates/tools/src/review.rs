@@ -3,7 +3,7 @@
 //! whether it does what the task was asked; its report's first line is
 //! APPROVE or REJECT. Its subtasks' origins (`merge-review:<task>@<head>`)
 //! are its memory: a call run again after a restart finds the review it
-//! started, and the rejections since the last approval are counted there.
+//! started, and the previous rejection is handed to the next review.
 
 use std::path::Path;
 
@@ -11,14 +11,11 @@ use reagent_store::{Project, Task, Worktree};
 
 use crate::app::{App, StartTask};
 
-/// Rejections in a row before the person decides.
-pub const MAX_REJECTIONS: usize = 3;
-
 #[derive(Debug, PartialEq)]
 pub enum Review {
     Approved(String),
     Rejected(String),
-    /// The person decides, with why (the reviewer's last word, or what went wrong).
+    /// The person decides, with why (no reviewer, or no verdict): a rejection never goes to them.
     Person(String),
 }
 
@@ -59,18 +56,14 @@ pub async fn merge(app: &App, t: &Task, p: &Project, w: &Worktree, head: &str, m
         Some(r) if r.is_active() => r.clone(),
         Some(r) => {
             return Ok(match of(r) {
-                Some(Review::Rejected(why)) => Review::Person(format!("asked again unchanged after the reviewer sent it back:\n\n{why}")),
+                Some(Review::Rejected(why)) => Review::Rejected(format!("{why}\n\n(Asked again unchanged: nothing was fixed since.)")),
                 Some(v) => v,
                 None => Review::Person(format!("the review {} ended {} without a verdict", r.id, r.state)),
             });
         }
         None => {
-            let rejected: Vec<&Task> = reviews.iter().rev().take_while(|r| matches!(of(r), Some(Review::Rejected(_)))).collect();
-            if rejected.len() >= MAX_REJECTIONS {
-                let last = rejected[0].report.clone().unwrap_or_default();
-                return Ok(Review::Person(format!("the reviewer sent it back {} times in a row; its last review:\n\n{last}", rejected.len())));
-            }
-            let earlier = rejected.first().and_then(|r| r.report.clone());
+            // ponytail: no cap on rejections in a row; the task's budget bounds the back and forth.
+            let earlier = reviews.last().filter(|r| matches!(of(r), Some(Review::Rejected(_)))).and_then(|r| r.report.clone());
             app.start_task(StartTask {
                 project: p.slug.clone(),
                 title: format!("Review: {}", t.name()),

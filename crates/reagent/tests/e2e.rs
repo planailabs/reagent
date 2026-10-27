@@ -193,7 +193,7 @@ async fn a_worktree_is_merged_once_the_person_approves() {
 }
 
 #[tokio::test]
-async fn a_reviewer_sends_a_merge_back_then_approves_and_an_unchanged_ask_goes_to_the_person() {
+async fn a_reviewer_sends_a_merge_back_then_approves_and_an_unchanged_ask_is_sent_back_again() {
     let r = start_in(tempfile::tempdir().unwrap(), "reviewer_profile = \"default\"\n").await;
     r.allow_all().await;
     let mut p = r.run.app.project("site").await.unwrap();
@@ -229,21 +229,19 @@ async fn a_reviewer_sends_a_merge_back_then_approves_and_an_unchanged_ask_goes_t
     r.push("Feature", |_| call("c8", "shell.exec", json!({"cmd": "git add -A && git commit -qm more"})));
     r.push("Feature", |_| call("c9", "git.worktree_merge", json!({})));
     r.push("Review: Feature", |_| text("REJECT\nmore.txt isn't asked for"));
-    // Unchanged, asked again: the person decides, with the review.
+    // Unchanged, asked again: sent back again, without a new review nor the person.
     r.push("Feature", |_| call("c10", "git.worktree_merge", json!({})));
     r.push("Feature", |b| {
-        assert!(last_result(b).contains("merged reagent/feature"), "{}", last_result(b));
-        text("merged")
+        assert!(last_result(b).contains("the reviewer sent it back") && last_result(b).contains("Asked again unchanged") && last_result(b).contains("more.txt isn't asked for"), "{}", last_result(b));
+        text("left out")
     });
+    // Nudged for the unmerged commit, it ends again: done.
+    r.push("Feature", |_| text("left out on purpose"));
     let t = r.start_task("Feature", "add a feature with tests").await;
-    let w = r.until(&t.id, "the merge to wait for the person", |t| t.wait.as_ref().is_some_and(|w| w.0["kind"] == "merge")).await;
-    let review = w.wait.unwrap().0["review"].as_str().unwrap().to_string();
-    assert!(review.contains("asked again unchanged") && review.contains("more.txt isn't asked for"), "{review}");
+    let t = r.done(&t.id).await;
+    assert!(t.wait.is_none());
     assert_eq!(std::fs::read_to_string(r.project.path().join("feature_test.txt")).unwrap(), "ok\n", "the approved merge went in");
-    assert!(!r.project.path().join("more.txt").exists());
-    r.run.app.decide_merge(&t.id, reagent_tools::app::MergeAnswer::Merge).await.unwrap();
-    r.done(&t.id).await;
-    assert!(r.project.path().join("more.txt").exists());
+    assert!(!r.project.path().join("more.txt").exists(), "the rejected one didn't");
     let subs = r.run.app.store.tasks(None, Some(&t.id), false, 10).await.unwrap();
     let project = r.project.path().canonicalize().unwrap().display().to_string();
     assert!(subs.len() == 3 && subs.iter().all(|s| s.kind.as_deref() == Some("review") && s.cwd != project), "reviews in the worktree: {subs:?}");

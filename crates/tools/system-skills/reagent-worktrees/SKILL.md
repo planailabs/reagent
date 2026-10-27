@@ -21,8 +21,9 @@ disturbed until the work is merged.
   `merge = review` (the default) a review subtask reads your change in the
   worktree and judges it against your task: approved, it's merged; rejected,
   its review is the call's result: fix what it names, commit, merge again.
-  Asking again unchanged after a rejection, or a third rejection in a row,
-  hands it to the person (also when no reviewer profile is set). With
+  Asking again unchanged gets the same rejection: a rejection never goes to
+  the person (they decide only when no reviewer profile is set or a review
+  ends without a verdict). With
   `merge = approve` the person sees the diff and merges or sends it back
   with a message (you get it as the call's result). Conflicts
   are aborted and named: resolve them in your worktree (merge the base in),

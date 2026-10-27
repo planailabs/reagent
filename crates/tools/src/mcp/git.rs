@@ -123,7 +123,7 @@ impl GitTools {
                 Review::Approved(why) => reviewed = format!("\n\nThe reviewer approved it:\n{why}"),
                 Review::Rejected(why) => {
                     return Ok(format!(
-                        "not merged: the reviewer sent it back:\n\n{why}\n\nFix what it names in the worktree, commit, and merge again. If you're sure it's wrong, say why in your reply and merge again unchanged: the person decides then."
+                        "not merged: the reviewer sent it back:\n\n{why}\n\nFix what it names in the worktree, commit, and merge again."
                     ));
                 }
                 Review::Person(why) => {
