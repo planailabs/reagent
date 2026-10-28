@@ -194,7 +194,17 @@ impl ReagentTools {
 }
 
 #[tool_handler(router = self.2)]
-impl rmcp::ServerHandler for ReagentTools {}
+impl rmcp::ServerHandler for ReagentTools {
+    async fn call_tool(&self, mut request: rmcp::model::CallToolRequestParams, context: rmcp::service::RequestContext<rmcp::RoleServer>) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        // Some clients send numbers and booleans as text.
+        if let (Some(tool), Some(args)) = (self.2.get(&request.name), request.arguments.take()) {
+            let mut v = Value::Object(args);
+            crate::endpoints::coerce(&tool.input_schema, &mut v);
+            request.arguments = v.as_object().cloned();
+        }
+        self.2.call(ToolCallContext::new(self, request, context)).await
+    }
+}
 
 /// An endpoint as a tool: its input schema, its answer as JSON text.
 fn route(ep: Arc<Endpoint>) -> ToolRoute<ReagentTools> {

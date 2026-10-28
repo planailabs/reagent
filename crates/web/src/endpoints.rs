@@ -139,21 +139,62 @@ fn input(schema: &JsonObject, path: HashMap<String, String>, query: Vec<(String,
             v => Map::from_iter([("body".to_string(), v)]),
         },
     };
-    for (k, v) in query.into_iter().chain(path) {
-        let v = coerce(schema, &k, v);
-        m.insert(k, v);
-    }
-    Ok(Value::Object(m))
+    m.extend(query.into_iter().chain(path).map(|(k, v)| (k, Value::String(v))));
+    let mut v = Value::Object(m);
+    coerce(schema, &mut v);
+    Ok(v)
 }
 
-fn coerce(schema: &JsonObject, key: &str, v: String) -> Value {
-    let typed = |t: &Value| matches!(t.as_str(), Some("integer" | "number" | "boolean"));
-    let is_typed = match schema.get("properties").and_then(|p| p.get(key)).and_then(|p| p.get("type")) {
-        Some(Value::Array(ts)) => ts.iter().any(typed),
-        Some(t) => typed(t),
-        None => false,
+/// Text where the schema wants only a number or a boolean becomes one, at any
+/// depth: query and path values are text, and some MCP clients send every
+/// argument as text ("5", "true").
+pub fn coerce(root: &JsonObject, v: &mut Value) {
+    at(root, root, v)
+}
+
+fn at(root: &JsonObject, schema: &JsonObject, v: &mut Value) {
+    let subs = alternatives(root, schema);
+    match v {
+        Value::String(t) => {
+            let types: Vec<&str> = subs.iter().filter_map(|s| s.get("type")).flat_map(|t| t.as_array().map(|a| a.iter().collect()).unwrap_or_else(|| vec![t])).filter_map(Value::as_str).collect();
+            if !types.contains(&"string") && types.iter().any(|t| matches!(*t, "integer" | "number" | "boolean")) {
+                if let Ok(x @ (Value::Number(_) | Value::Bool(_))) = serde_json::from_str::<Value>(t.trim()) {
+                    *v = x;
+                }
+            }
+        }
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                for s in subs.iter().filter_map(|s| s.get("properties")?.get(k)?.as_object()) {
+                    at(root, s, x);
+                }
+            }
+        }
+        Value::Array(a) => {
+            for s in subs.iter().filter_map(|s| s.get("items")?.as_object()) {
+                a.iter_mut().for_each(|x| at(root, s, x));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The schema with its $ref followed and every branch of its anyOf, oneOf and allOf.
+fn alternatives<'a>(root: &'a JsonObject, schema: &'a JsonObject) -> Vec<&'a JsonObject> {
+    let schema = match schema.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix("#/")) {
+        Some(r) => match r.split('/').try_fold(root, |o, k| o.get(k)?.as_object()) {
+            Some(s) => s,
+            None => return vec![],
+        },
+        None => schema,
     };
-    if is_typed { serde_json::from_str(&v).unwrap_or(Value::String(v)) } else { Value::String(v) }
+    let mut out = vec![schema];
+    for k in ["anyOf", "oneOf", "allOf"] {
+        for s in schema.get(k).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_object) {
+            out.extend(alternatives(root, s));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -179,5 +220,27 @@ mod tests {
         assert_eq!(input(&schema, HashMap::new(), vec![], b"[1, 2]").unwrap(), json!({"body": [1, 2]}));
         assert_eq!(input(&schema, HashMap::new(), vec![], b"").unwrap(), json!({}));
         assert!(input(&schema, HashMap::new(), vec![], b"{nope").is_err());
+    }
+
+    #[derive(serde::Deserialize, JsonSchema)]
+    #[allow(dead_code)]
+    struct Outer {
+        limit: Option<u32>,
+        inner: Option<In>,
+        many: Vec<In>,
+        free: serde_json::Value,
+    }
+
+    #[test]
+    fn text_becomes_numbers_and_booleans_at_any_depth() {
+        let schema = rmcp::handler::server::common::schema_for_type::<Outer>();
+        let mut v = json!({"limit": "5", "inner": {"id": "1", "active": "false", "name": "2"}, "many": [{"id": " 3", "name": "x"}], "free": "4"});
+        coerce(&schema, &mut v);
+        assert_eq!(v, json!({"limit": 5, "inner": {"id": 1, "active": false, "name": "2"}, "many": [{"id": 3, "name": "x"}], "free": "4"}));
+        assert!(serde_json::from_value::<Outer>(v).is_ok());
+        // Not a number stays text (and is refused as before).
+        let mut v = json!({"limit": "five"});
+        coerce(&schema, &mut v);
+        assert_eq!(v, json!({"limit": "five"}));
     }
 }
