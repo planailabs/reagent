@@ -4936,7 +4936,7 @@ dependencies = [
 [[package]]
 name = "subnet"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "anyhow",
  "axum",
@@ -4978,7 +4978,7 @@ dependencies = [
 [[package]]
 name = "subnet-cluster"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "croner",
  "hcl-rs",
@@ -4994,7 +4994,7 @@ dependencies = [
 [[package]]
 name = "subnet-core"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "schemars",
  "serde",
@@ -5005,7 +5005,7 @@ dependencies = [
 [[package]]
 name = "subnet-llm"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "eventsource-stream",
  "futures",
@@ -5021,7 +5021,7 @@ dependencies = [
 [[package]]
 name = "subnet-ops"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "axum",
  "clap",
@@ -5039,7 +5039,7 @@ dependencies = [
 [[package]]
 name = "subnet-switchboard"
 version = "0.1.0"
-source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797#134b95e4c8cdc4b7d41c5f6d6ab9afe4c6b8d797"
+source = "git+ssh://git@git.plan.ai/plan-ai/subagent-net.git?rev=f7db15e7d649828c703ffe9eccbd22934d0e261a#f7db15e7d649828c703ffe9eccbd22934d0e261a"
 dependencies = [
  "cel-interpreter",
  "schemars",

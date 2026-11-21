@@ -201,7 +201,7 @@ pub async fn user_prompt(app: &App, t: &Task, tool: &str, args: &Value, reason: 
     let mut recent = String::new();
     if let Some(agent) = t.agent.as_deref().and_then(|a| a.parse::<uuid::Uuid>().ok())
         && let Ok(hub) = app.hub()
-        && let Ok(tr) = hub.transcript_of(agent, false).await
+        && let Ok(tr) = hub.transcript_of(agent, false, None).await
     {
         for m in tr.messages.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
             let v = serde_json::to_value(m).unwrap_or_default();

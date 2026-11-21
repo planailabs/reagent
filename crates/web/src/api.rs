@@ -1140,7 +1140,7 @@ struct TranscriptQ {
 async fn transcript(s: S, _: Who, q: TranscriptQ) -> R {
     let t = s.w.app.task(&q.task).await?;
     let agent: uuid::Uuid = t.agent.as_deref().ok_or_else(|| E(StatusCode::NOT_FOUND, "it never started".into()))?.parse().map_err(|e| E(StatusCode::BAD_REQUEST, format!("{e}")))?;
-    let mut tr = s.w.app.hub()?.transcript_of(agent, q.full).await.map_err(|e| E(StatusCode::NOT_FOUND, e.to_string()))?;
+    let mut tr = s.w.app.hub()?.transcript_of(agent, q.full, None).await.map_err(|e| E(StatusCode::NOT_FOUND, e.to_string()))?;
     if let Some(n) = q.tail {
         tr.messages.drain(..tr.messages.len().saturating_sub(n));
     }
