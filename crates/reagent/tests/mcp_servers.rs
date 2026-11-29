@@ -139,3 +139,38 @@ async fn a_projects_own_server_reaches_only_its_tasks() {
     r.run.app.apply_cluster().await.unwrap();
     assert!(!r.run.app.hub().unwrap().cluster().spec.mixtures.contains_key("task-default--site"));
 }
+
+#[tokio::test]
+async fn a_task_moves_onto_the_new_version_when_its_used() {
+    let r = start().await;
+    r.allow_all().await;
+    r.push("Old", |_| text("first"));
+    r.push("Idle", |_| text("idle"));
+    let t = r.start_task("Old", "x").await;
+    r.done(&t.id).await;
+    let idle = r.start_task("Idle", "x").await;
+    r.done(&idle.id).await;
+    // A server added: every task's agent is of an older version now.
+    let url = extra_server().await;
+    r.run.app.store.put_mcp_server(&server(json!({"name": "extra", "url": url}))).await.unwrap();
+    r.run.app.apply_cluster().await.unwrap();
+    let hub = r.run.hub.clone();
+    let agent = |t: &reagent_store::Task| t.agent.as_deref().unwrap().parse::<uuid::Uuid>().unwrap();
+    // Unused, they stay as they are: nothing is copied.
+    for t in [&t, &idle] {
+        let now = r.task(&t.id).await;
+        assert_eq!(now.agent, t.agent);
+        assert!(hub.agent(agent(t)).await.unwrap().outdated);
+    }
+    // Used: moved first, with its history.
+    r.push("Old", |b| {
+        assert!(tool_names(b).iter().any(|n| n == "load_tools"), "the new version's tools");
+        assert!(b.to_string().contains("first"), "with the history");
+        text("second")
+    });
+    r.run.app.message(&t.id, "again").await.unwrap();
+    let moved = r.until(&t.id, "the next report", |t| t.report.as_deref() == Some("second")).await;
+    assert_ne!(moved.agent, t.agent, "a new agent");
+    assert!(!hub.agent(agent(&moved)).await.unwrap().outdated);
+    assert_eq!(r.task(&idle.id).await.agent, idle.agent, "the untouched one stays");
+}

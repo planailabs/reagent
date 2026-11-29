@@ -352,24 +352,43 @@ impl App {
     }
 
     /// Task agents of an older version (reagent.hcl, reagent or a server
-    /// changed) move onto the current one: same history, new agent.
+    /// changed) that have work now (mid-turn when it changed) move onto the
+    /// current one: same history, new agent. The others move when they're
+    /// used (`live_agent`): an upgrade copies the whole log, and most tasks
+    /// are never touched again.
     pub async fn upgrade_outdated(&self) {
         let Ok(hub) = self.hub() else { return };
-        let agents = hub.list_agents().await;
+        let busy: Vec<uuid::Uuid> = hub
+            .list_agents()
+            .await
+            .into_iter()
+            .filter(|a| a.outdated && a.superseded_by.is_none() && matches!(a.phase.as_str(), "thinking" | "tools") && !a.paused && a.awaiting_approval.is_none() && a.awaiting_client.is_empty())
+            .map(|a| a.id)
+            .collect();
+        if busy.is_empty() {
+            return;
+        }
         for t in self.store.tasks(None, None, true, 10_000).await.unwrap_or_default() {
-            let Some(id) = t.agent.as_deref().and_then(|a| a.parse::<uuid::Uuid>().ok()) else { continue };
-            let Some(a) = agents.iter().find(|a| a.id == id) else { continue };
-            if !a.outdated || a.superseded_by.is_some() {
-                continue;
-            }
-            match hub.upgrade(&root(), id, true, None).await {
-                Ok(s) => {
-                    let _ = self.move_agent(&t, &s.id.to_string()).await;
-                    tracing::info!(task = %t.id, "task moved onto the current version");
-                }
-                Err(e) => tracing::warn!(task = %t.id, error = %e, "couldn't upgrade a task's agent"),
+            if t.agent.as_deref().and_then(|a| a.parse::<uuid::Uuid>().ok()).is_some_and(|id| busy.contains(&id))
+                && let Err(e) = self.live_agent(&t).await
+            {
+                tracing::warn!(task = %t.id, error = %e, "couldn't upgrade a task's agent");
             }
         }
+    }
+
+    /// The task's agent, about to be given work: one of an older version
+    /// moves onto the current one first (no node runs the old one).
+    pub async fn live_agent(&self, t: &Task) -> Result<uuid::Uuid, String> {
+        let id = Self::agent_of(t)?;
+        let hub = self.hub()?;
+        if !hub.agent(id).await.is_some_and(|a| a.outdated && a.superseded_by.is_none()) {
+            return Ok(id);
+        }
+        let s = hub.upgrade(&root(), id, true, None).await.map_err(|e| format!("moving it onto the current version: {e}"))?;
+        self.move_agent(t, &s.id.to_string()).await?;
+        tracing::info!(task = %t.id, "task moved onto the current version");
+        Ok(s.id)
     }
 
     /// Applies the cluster again when the added servers changed (from the
@@ -1054,7 +1073,7 @@ impl App {
     /// Hands a message to the task's agent (it waits until the agent takes it).
     async fn send_now(&self, id: &str, text: &str) -> Result<(), String> {
         let t = self.task(id).await?;
-        let agent = Self::agent_of(&t)?;
+        let agent = self.live_agent(&t).await?;
         self.hub()?.op(&root(), Op::Send { to: Addr::Agent(agent), content: text.into() }).await?;
         if matches!(t.state.as_str(), "done" | "failed") {
             self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
@@ -1076,7 +1095,7 @@ impl App {
 
     pub async fn resume(&self, id: &str) -> Result<(), String> {
         let t = self.task(id).await?;
-        self.hub()?.op(&root(), Op::Resume { id: Self::agent_of(&t)?, tree: true }).await?;
+        self.hub()?.op(&root(), Op::Resume { id: self.live_agent(&t).await?, tree: true }).await?;
         self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
         self.notified.lock().unwrap().retain(|(t, _)| t != id);
         self.task_changed(id).await;
@@ -1232,7 +1251,7 @@ impl App {
         if t.state != "failed" {
             return Err(format!("{} isn't failed (it's {})", t.name(), t.state));
         }
-        let agent = Self::agent_of(&t)?;
+        let agent = self.live_agent(&t).await?;
         self.hub()?.op(&root(), Op::Resume { id: agent, tree: true }).await?;
         self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
         self.notified.lock().unwrap().retain(|(t, _)| t != id);
@@ -1245,7 +1264,7 @@ impl App {
     /// the task reads `reason`.
     pub async fn approve(&self, id: &str, call_id: &str, approved: bool, always: bool, reason: Option<String>) -> Result<(), String> {
         let t = self.task(id).await?;
-        let agent = Self::agent_of(&t)?;
+        let agent = self.live_agent(&t).await?;
         if always && approved {
             let pending = self.pending_approval(&t).await;
             if let Some(c) = pending.filter(|c| c["id"] == call_id) {

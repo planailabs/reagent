@@ -145,7 +145,13 @@ async fn resume_paused(app: &App, hub: &Hub) {
     let ids: Vec<String> = serde_json::from_slice(&text).unwrap_or_default();
     for id in ids {
         let Ok(Some(t)) = app.store.task(&id).await else { continue };
-        let Some(agent) = t.agent.as_deref().and_then(|a| a.parse::<uuid::Uuid>().ok()) else { continue };
+        let agent = match app.live_agent(&t).await {
+            Ok(a) => a,
+            Err(e) => {
+                tracing::warn!(task = %t.id, error = %e, "couldn't resume a task paused at the last stop");
+                continue;
+            }
+        };
         match hub.resume(&Addr::root(), agent, true).await {
             Ok(_) => {
                 // A question or merge it waited for stays: its call runs again and finds it.

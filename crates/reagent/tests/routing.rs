@@ -58,7 +58,8 @@ async fn a_kind_picks_the_profile_and_subtasks_route_by_origin() {
         assert_eq!(model(b), "m", "a subtask is a chore: the default profile");
         text("sub done")
     });
-    r.push("Research", |_| text("started it"));
+    // The subtask may be done before the parent's next call: then its report is in that one.
+    r.push("Research", |b| text(if all_text(b).contains("sub done") { "all done" } else { "started it" }));
     r.push("Research", |_| text("all done"));
     let t = start_kind(&r, "Research", "research").await;
     assert_eq!((t.kind.as_deref(), t.profile.as_str()), (Some("research"), "big"));
