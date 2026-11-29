@@ -24,5 +24,6 @@ pub mod persistent;
 pub mod review;
 pub mod services;
 pub mod source;
+pub mod sweeper;
 pub mod templates;
 pub mod triggers;

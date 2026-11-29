@@ -151,6 +151,10 @@ impl HookTools {
         if t.origin == "design" && !crate::design::design_task_may(&tool) {
             return Ok(json!({"decision": "deny", "reason": format!("a design task only reads and asks: {tool} isn't for it")}).to_string());
         }
+        // A sweep reads tasks, cancels old ones and asks: its tools, nothing else (its project has no rules).
+        if t.origin == crate::sweeper::ORIGIN {
+            return Ok(if crate::sweeper::may(&tool) { json!({"decision": "allow"}) } else { json!({"decision": "deny", "reason": format!("the sweeper reads tasks, cancels old ones and proposes the rest: {tool} isn't for it")}) }.to_string());
+        }
         // The files it works on, for rules with globs.
         if tool.starts_with("fs.")
             && let Some(path) = args["path"].as_str()

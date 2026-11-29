@@ -741,3 +741,32 @@ test("logging out locks the API", async ({ page }) => {
   await expect(page.getByLabel("password")).toBeVisible();
   expect((await page.request.get("/api/projects")).status()).toBe(401);
 });
+
+test("the sweeper is set up, sweeps, and the person resumes what it proposes", async ({ page }) => {
+  await startTask(page, "Ask old");
+  await expect(page.getByLabel("question")).toContainText("which color?");
+  await page.goto("/#/settings");
+  const sw = page.getByLabel("sweeper", { exact: true });
+  await sw.getByLabel("sweeper on").check();
+  await sw.getByLabel("old after days").fill("0.00001");
+  await sw.getByRole("button", { name: "save" }).click();
+  await expect(sw).toContainText("saved");
+  await expect(sw).not.toContainText("next: off");
+  await page.waitForTimeout(1500);
+  await sw.getByRole("button", { name: "sweep now" }).click();
+  await expect(page.getByRole("heading", { name: /^Sweep: / })).toBeVisible();
+  const p = page.getByLabel("sweep proposal");
+  await expect(p).toContainText("one to go on");
+  const item = p.getByLabel("item 1", { exact: true });
+  await expect(item).toContainText("still needed");
+  await item.getByLabel("message 1").fill("blue");
+  await p.getByRole("button", { name: "do the ticked ones" }).click();
+  await expect(p).toContainText("✓ Ask old answered");
+  await item.getByRole("link").click();
+  await expect(page.locator(".reports")).toContainText("you chose blue");
+  // Off again, for the other tests.
+  await page.goto("/#/settings");
+  await page.getByLabel("sweeper", { exact: true }).getByLabel("sweeper on").uncheck();
+  await page.getByLabel("sweeper", { exact: true }).getByRole("button", { name: "save" }).click();
+  await expect(page.getByLabel("sweeper", { exact: true })).toContainText("next: off");
+});

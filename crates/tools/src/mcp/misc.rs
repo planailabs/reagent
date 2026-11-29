@@ -224,6 +224,16 @@ pub struct TaskMessage {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+pub struct TaskCancel {
+    pub task: String,
+    /// Why it goes, in a line (its report says so; the person reads it).
+    pub why: String,
+    /// The newer task that does its work, if one does.
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 pub struct TaskWait {
     pub task: String,
     /// Seconds (default 600, at most 3600).
@@ -436,6 +446,12 @@ impl TaskTools {
         }
         let raised = self.0.raise_budget(&sub.id, &Budget { tokens: a.tokens, cost: a.cost, minutes: a.minutes, daily_cost: None }).await?;
         Ok(format!("{}: budget {} now, {}", raised.name(), serde_json::to_string(&raised.budget.0).unwrap_or_default(), raised.state))
+    }
+
+    #[tool(description = "The sweeper's: cancel an old task that a newer one superseded or that no longer serves a purpose (its worktree stays). Its report says why.")]
+    async fn task_cancel(&self, Parameters(a): Parameters<TaskCancel>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
+        let (t, _) = caller(&self.0, &ctx).await?;
+        crate::sweeper::cancel(&self.0, &t, &a.task, &a.why, a.superseded_by.as_deref()).await
     }
 
     #[tool(description = "Send a message to another task (one of your subtasks, say).")]

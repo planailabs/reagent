@@ -6,6 +6,7 @@ import Secrets from "./Secrets.vue";
 import NotifyChannels from "./NotifyChannels.vue";
 import Plugins from "./Plugins.vue";
 import Templates from "./Templates.vue";
+import Sweeper from "./Sweeper.vue";
 
 const config = ref(null);
 const push = ref("");
@@ -152,6 +153,8 @@ onMounted(() => {
       <textarea v-model="reviewerPrompt" rows="4" placeholder="e.g. Every change needs a test that fails without it." aria-label="reviewer instructions for every project"></textarea>
       <div><button type="submit">save</button></div>
     </form>
+    <h2>sweeper <span class="dim">(old tasks left over)</span></h2>
+    <Sweeper />
     <h2>model profiles <span class="dim">(reagent.hcl)</span></h2>
     <table>
       <tr><th>profile</th><th>model</th><th>provider</th><th>price in/out per M</th><th>context</th></tr>

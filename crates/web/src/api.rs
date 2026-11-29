@@ -78,6 +78,11 @@ pub fn endpoints() -> Endpoints {
         .put("/api/settings", "settings_set", "Set how many tasks may run at once (null or 0: no limit; queued ones start if there's room) and the call evaluator's instructions for every project; a field left out stays.", put_settings)
         .post("/api/design", "prompt_design", "Start reagent's designer for a rough goal: a design task reads the project, asks the person what it can't find out (task_wait shows its questions; task_answer answers them), and reports a proposal: tasks, cron entries, triggers, repo skills. design_proposal reads it, design_create makes the items you pick.", design_task)
         .post("/api/design/create", "design_create", "Make items from a design proposal (pass the ones you want, as they came or edited): tasks start, cron entries, triggers and repo skills are made. What became of each.", design_create)
+        .get("/api/sweeper", "sweeper_get", "The sweeper: a task in no project that runs on a schedule, looks through old tasks left waiting, failed, paused, queued or with work in their worktree, cancels the superseded and useless ones, and proposes resuming the rest. Its settings, next and last run, and its last sweep.", sweeper_get)
+        .put("/api/sweeper", "sweeper_set", "Set the sweeper: enabled, expr (five-field cron) and tz, older_than_days (a task counts as old after this many days without a change), profile, prompt (added to its instructions).", sweeper_set)
+        .post("/api/sweeper/run", "sweeper_run", "Start a sweep now (refused while one goes on, or when nothing is old enough).", sweeper_run)
+        .get("/api/tasks/{task}/sweep", "sweep_proposal", "A sweep's proposal: its note and items, resume (with a message) or drop_worktree (null while it isn't done).", sweep_proposal)
+        .post("/api/sweeper/apply", "sweep_apply", "Do items from a sweep's proposal (the ones you want, as they came or with the message edited): what became of each.", sweep_apply)
         .get("/api/tasks/{task}/proposal", "design_proposal", "A design task's proposal: its note and items (null while it isn't done).", proposal)
         .get("/api/docs", "docs_list", "reagent's documentation (its system skills): how tasks, subtasks, policy, triggers, memory and the rest work.", docs)
         .get("/api/docs/{name}", "docs_read", "One of reagent's docs (docs_list names them).", doc)
@@ -345,6 +350,38 @@ struct Create {
 /// Makes the items the person chose; what became of each.
 async fn design_create(s: S, _: Who, c: Create) -> R {
     let out = s.w.app.create_items(&c.project, &c.items).await?;
+    Ok(Json(json!(out.into_iter().map(|r| match r {
+        Ok(done) => json!({"ok": true, "done": done}),
+        Err(e) => json!({"ok": false, "error": e}),
+    }).collect::<Vec<_>>())))
+}
+
+async fn sweeper_get(s: S, _: Who, _: Nothing) -> R {
+    Ok(Json(reagent_tools::sweeper::status(&s.w.app).await))
+}
+
+async fn sweeper_set(s: S, who: Who, v: reagent_tools::sweeper::Settings) -> R {
+    reagent_tools::sweeper::set(&s.w.app, v).await.map_err(|e| E(StatusCode::BAD_REQUEST, e))?;
+    sweeper_get(s, who, Nothing {}).await
+}
+
+async fn sweeper_run(s: S, _: Who, _: Nothing) -> R {
+    let t = reagent_tools::sweeper::run(&s.w.app).await.map_err(|e| E(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!(t)))
+}
+
+async fn sweep_proposal(s: S, _: Who, t: TaskRef) -> R {
+    Ok(Json(json!(reagent_tools::sweeper::proposal(&s.w.app, &t.task).await?)))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Apply {
+    /// Items from sweep_proposal: the ones to do.
+    items: Vec<reagent_tools::sweeper::Item>,
+}
+
+async fn sweep_apply(s: S, _: Who, a: Apply) -> R {
+    let out = reagent_tools::sweeper::apply(&s.w.app, &a.items).await;
     Ok(Json(json!(out.into_iter().map(|r| match r {
         Ok(done) => json!({"ok": true, "done": done}),
         Err(e) => json!({"ok": false, "error": e}),
@@ -620,6 +657,9 @@ async fn put_project(s: S, _: Who, b: PutProject) -> R {
 }
 
 async fn remove_project(s: S, _: Who, p: ProjectRef) -> R {
+    if p.project == reagent_tools::sweeper::PROJECT {
+        return Err(E(StatusCode::BAD_REQUEST, "reagent's own project (the sweeper's) isn't removed".into()));
+    }
     if !db(s.w.app.store.tasks(Some(&p.project), None, true, 1).await)?.is_empty() {
         return Err(E(StatusCode::CONFLICT, "it has tasks going on: cancel them first".into()));
     }

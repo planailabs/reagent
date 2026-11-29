@@ -48,6 +48,12 @@ function reply(body) {
     ];
     return text("The plan.\n```json\n" + JSON.stringify({ note: `the ${last} page`, items }) + "\n```");
   }
+  if (title.startsWith("Sweep:")) {
+    // Resume the task "Ask old" (its id is in the list of old tasks).
+    const id = (all.match(/- ([0-9a-f-]{36}) "Ask old"/) || [])[1];
+    const items = id ? [{ type: "resume", task: id, message: "", why: "still needed" }] : [];
+    return text("Cancelled nothing.\n```json\n" + JSON.stringify({ note: "one to go on", items }) + "\n```");
+  }
   if (title.startsWith("Ask")) {
     if (!tools.length) return call("q1", "ask__ask", { question: "which color?", options: ["red", "blue"] });
     return text(`you chose ${last}`);

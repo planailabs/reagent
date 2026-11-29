@@ -73,6 +73,7 @@ pub async fn run(app: &App, c: &Cron) -> Result<Task, String> {
 
 /// One pass over the entries.
 pub async fn tick(app: &App, now: i64) {
+    crate::sweeper::tick(app, now).await;
     let Ok(crons) = app.store.crons(None).await else { return };
     for mut c in crons.into_iter().filter(|c| c.enabled) {
         if c.next_run.is_none() {

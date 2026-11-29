@@ -838,7 +838,8 @@ impl Store {
     // --- projects -------------------------------------------------------
 
     pub async fn projects(&self) -> R<Vec<Project>> {
-        sqlx::query_as("select * from projects order by name").fetch_all(&self.pool).await
+        // A project whose id starts with `_` is reagent's own (the sweeper's): never listed.
+        sqlx::query_as(r"select * from projects where slug not like '\_%' escape '\' order by name").fetch_all(&self.pool).await
     }
 
     pub async fn project(&self, slug: &str) -> R<Option<Project>> {

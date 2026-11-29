@@ -112,6 +112,13 @@ impl Item {
 /// that aren't one are left out, and so is what they name that doesn't
 /// exist: a kind, a profile, a skill).
 pub fn parse_report(report: &str, config: &Config, skills: &[String]) -> Option<Proposal> {
+    let ((note, items), rest) = last_block(report, shape)?;
+    let items = items.into_iter().filter_map(|i| serde_json::from_value::<Item>(typed(i)).ok()).map(|i| tidy(i, config, skills)).collect();
+    Some(Proposal { note, items, report: rest })
+}
+
+/// The last ```json block of a report that `read` takes, and the report without it.
+pub fn last_block<T>(report: &str, read: impl Fn(Value) -> Option<T>) -> Option<(T, String)> {
     const FENCE: &str = "```json";
     // A string in it (a skill's body) may hold fences of its own: the JSON
     // is read to its own end, not to the next ```, and a ```json inside a
@@ -120,11 +127,10 @@ pub fn parse_report(report: &str, config: &Config, skills: &[String]) -> Option<
         let mut values = serde_json::Deserializer::from_str(&report[at + FENCE.len()..]).into_iter::<Value>();
         let Some(Ok(v)) = values.next() else { continue };
         let end = at + FENCE.len() + values.byte_offset();
-        let Some((note, items)) = shape(v) else { continue };
+        let Some(got) = read(v) else { continue };
         let after = report[end..].trim_start();
         let rest = format!("{}\n\n{}", report[..at].trim_end(), after.strip_prefix("```").unwrap_or(after).trim_start());
-        let items = items.into_iter().filter_map(|i| serde_json::from_value::<Item>(typed(i)).ok()).map(|i| tidy(i, config, skills)).collect();
-        return Some(Proposal { note, items, report: rest.trim().into() });
+        return Some((got, rest.trim().into()));
     }
     None
 }
@@ -132,7 +138,7 @@ pub fn parse_report(report: &str, config: &Config, skills: &[String]) -> Option<
 /// The note and the items of a proposal as written: `{note, items}`, or
 /// (what models also write) a bare list of items, or a single item with
 /// its note in it.
-fn shape(v: Value) -> Option<(String, Vec<Value>)> {
+pub fn shape(v: Value) -> Option<(String, Vec<Value>)> {
     match v {
         Value::Array(items) => Some((String::new(), items)),
         Value::Object(mut o) => {

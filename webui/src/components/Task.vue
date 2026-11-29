@@ -8,6 +8,7 @@ import TaskRow from "./TaskRow.vue";
 import Jobs from "./Jobs.vue";
 import Terminal from "./Terminal.vue";
 import Proposal from "./Proposal.vue";
+import SweepProposal from "./SweepProposal.vue";
 
 const props = defineProps({ id: { type: String, required: true } });
 const config = ref(null);
@@ -235,7 +236,8 @@ watch(() => (t.value?.agent ? live.agentTick[t.value.agent] : 0), () => load());
     <div class="row">
       <span class="glyph big" :title="t.state">{{ glyph(t.state) }}</span>
       <h2 class="title" :class="{ dim: !t.title }">{{ t.title || "untitled task" }}</h2>
-      <a :href="`#/project/${t.project}`" class="dim">{{ t.project }}</a>
+      <a v-if="t.project === '_reagent'" href="#/settings" class="dim">reagent (the sweeper)</a>
+      <a v-else :href="`#/project/${t.project}`" class="dim">{{ t.project }}</a>
       <span class="dim">{{ t.state }} · {{ t.kind ? `${t.kind} · ` : "" }}{{ t.profile }} · {{ t.tokens }} tokens · {{ money(t.cost) }} · {{ ago(t.created) }} ago · {{ t.origin }}</span>
     </div>
     <div v-if="t.state === 'queued'" class="dim" aria-label="why it's queued">{{ waitText(t) }}</div>
@@ -288,6 +290,7 @@ watch(() => (t.value?.agent ? live.agentTick[t.value.agent] : 0), () => load());
       </template>
     </section>
     <Proposal v-if="t.origin === 'design' && t.state === 'done'" :task="t" @read="(p) => (designReport = p ? p.report : null)" />
+    <SweepProposal v-if="t.origin === 'sweeper' && t.state === 'done'" :task="t" @read="(p) => (designReport = p ? p.report : null)" />
 
     <form class="row" @submit.prevent="send">
       <input v-model="msg" class="grow" :placeholder="['done', 'failed'].includes(t.state) ? 'a message goes on with the task' : 'a message (read before its next step)'" aria-label="message" />

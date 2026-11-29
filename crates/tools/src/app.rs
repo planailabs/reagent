@@ -265,7 +265,7 @@ impl App {
         self.emit(json!({"kind": "locks"}));
     }
 
-    async fn task_changed(&self, id: &str) {
+    pub(crate) async fn task_changed(&self, id: &str) {
         if let Ok(Some(t)) = self.store.task(id).await {
             self.emit(json!({"kind": "task", "task": t}));
         }
