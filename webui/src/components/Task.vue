@@ -166,7 +166,8 @@ onMounted(async () => {
   load();
   config.value = await get("/api/config").catch(() => null);
 });
-watch(() => props.id, load);
+// Another task: the last one's proposal report (designReport) isn't its.
+watch(() => props.id, () => ((designReport.value = null), load()));
 watch(() => live.tasks[props.id], (x) => x && ((t.value = { ...t.value, ...x }), load()));
 watch(() => (t.value?.agent ? live.agentTick[t.value.agent] : 0), () => load());
 </script>
