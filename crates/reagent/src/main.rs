@@ -101,6 +101,18 @@ enum McpCmd {
         /// What goes before the value (e.g. "Bearer ").
         #[arg(long, default_value = "")]
         prefix: String,
+        /// Sign in with OAuth (a URL server): from the web UI's mcp page, once it's added.
+        #[arg(long)]
+        oauth: bool,
+        /// A pre-registered OAuth client (default: registered when signing in).
+        #[arg(long, requires = "oauth")]
+        client_id: Option<String>,
+        /// The environment variable with that client's secret.
+        #[arg(long, requires = "client_id")]
+        client_secret_env: Option<String>,
+        /// An OAuth scope to ask for (repeatable; default: what the server says).
+        #[arg(long = "scope", requires = "oauth")]
+        scopes: Vec<String>,
         /// KEY=VALUE for a command's environment (`$VAR` takes reagent's).
         #[arg(long = "env")]
         env: Vec<String>,
@@ -597,7 +609,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
             std::fs::create_dir_all(&data)?;
             let store = reagent_store::Store::open(&data.join("reagent.db")).await?;
             match cmd {
-                McpCmd::Add { name, url, header_env, header, prefix, env, eager, idempotent, description, disabled, project, command } => {
+                McpCmd::Add { name, url, header_env, header, prefix, oauth, client_id, client_secret_env, scopes, env, eager, idempotent, description, disabled, project, command } => {
                     if let Some(p) = &project {
                         anyhow::ensure!(store.project(p).await?.is_some(), "no project {p:?}");
                     }
@@ -612,6 +624,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                         command: (!command.is_empty()).then(|| sqlx_json(command)),
                         env: sqlx_json(env),
                         credential: header_env.map(|e| sqlx_json(reagent_store::McpCredential { header, env: e, prefix })),
+                        oauth: oauth.then(|| sqlx_json(reagent_store::McpOAuth { client_id, client_secret_env, scopes })),
                         lazy: !eager,
                         idempotent: sqlx_json(idempotent),
                         enabled: !disabled,
@@ -621,6 +634,9 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                     reagent_tools::cluster::check_mcp(&m).map_err(anyhow::Error::msg)?;
                     store.put_mcp_server(&m).await?;
                     println!("added {} ({}); a running reagent applies it within seconds (the web UI's settings show whether it runs)", m.name, if m.lazy { "lazy" } else { "eager" });
+                    if m.oauth.is_some() {
+                        println!("sign in to it on the web UI's mcp page");
+                    }
                 }
                 McpCmd::List => {
                     for m in store.mcp_servers().await? {
@@ -630,6 +646,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                 }
                 McpCmd::Remove { name } => {
                     anyhow::ensure!(store.remove_mcp_server(&name).await?, "no server called {name:?}");
+                    reagent_tools::cluster::forget_oauth(&data, &name)?;
                     println!("removed {name}");
                 }
             }

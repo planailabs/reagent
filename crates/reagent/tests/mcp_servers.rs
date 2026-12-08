@@ -174,3 +174,94 @@ async fn a_task_moves_onto_the_new_version_when_its_used() {
     assert!(!hub.agent(agent(&moved)).await.unwrap().outdated);
     assert_eq!(r.task(&idle.id).await.agent, idle.agent, "the untouched one stays");
 }
+
+/// One server that is an MCP server needing `Bearer good` and its own
+/// authorization server (metadata, registration, token); what the token
+/// endpoint was sent.
+async fn oauth_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::routing::{get, post};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let token_forms = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let meta = json!({
+        "issuer": base,
+        "authorization_endpoint": format!("{base}/authorize"),
+        "token_endpoint": format!("{base}/token"),
+        "registration_endpoint": format!("{base}/register"),
+        "response_types_supported": ["code"],
+        "code_challenge_methods_supported": ["S256"],
+    });
+    let guard = axum::middleware::from_fn(|req: axum::extract::Request, next: axum::middleware::Next| async move {
+        if req.headers().get("authorization").is_some_and(|v| v == "Bearer good") {
+            next.run(req).await
+        } else {
+            axum::response::IntoResponse::into_response(axum::http::StatusCode::UNAUTHORIZED)
+        }
+    });
+    let svc = StreamableHttpService::new(|| Ok(Extra), LocalSessionManager::default().into(), StreamableHttpServerConfig::default());
+    let forms = token_forms.clone();
+    let r = axum::Router::new()
+        .nest_service("/mcp", axum::Router::new().fallback_service(svc).layer(guard))
+        .route("/.well-known/oauth-authorization-server", get(move || async move { axum::Json(meta) }))
+        .route("/register", post(|axum::Json(b): axum::Json<Value>| async move { (axum::http::StatusCode::CREATED, axum::Json(json!({"client_id": "registered", "redirect_uris": b["redirect_uris"]}))) }))
+        .route(
+            "/token",
+            post(move |body: String| async move {
+                forms.lock().unwrap().push(body);
+                axum::Json(json!({"access_token": "good", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "r1"}))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    (format!("{base}/mcp"), token_forms)
+}
+
+#[tokio::test]
+async fn an_oauth_server_runs_once_the_person_signs_in() {
+    let r = start().await;
+    r.allow_all().await;
+    let (url, token_forms) = oauth_server().await;
+    r.run.app.store.put_mcp_server(&server(json!({"name": "gh", "url": url, "oauth": {}, "lazy": false}))).await.unwrap();
+    r.run.app.apply_cluster().await.unwrap();
+    let status = r.run.app.mcp_status.lock().unwrap()["gh"].clone();
+    assert!(status["error"].as_str().unwrap().contains("not signed in"), "{status}");
+
+    r.run.app.store.set_setting("password", &reagent_web::auth::hash("secret-pass").unwrap()).await.unwrap();
+    let c = reqwest::Client::builder().cookie_store(true).redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let base = r.run.web_url.clone();
+    c.post(format!("{base}/api/login")).json(&json!({"password": "secret-pass"})).send().await.unwrap();
+    let list: Value = c.get(format!("{base}/api/mcp")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0]["signed_in"], false);
+
+    let started: Value = c.post(format!("{base}/api/mcp/gh/oauth")).send().await.unwrap().json().await.unwrap();
+    let auth = reqwest::Url::parse(started["url"].as_str().unwrap_or_else(|| panic!("{started}"))).unwrap();
+    assert!(auth.path().ends_with("/authorize"), "{auth}");
+    let q: std::collections::HashMap<String, String> = auth.query_pairs().into_owned().collect();
+    assert_eq!(q["client_id"], "registered", "registered dynamically");
+    assert_eq!(q["code_challenge_method"], "S256");
+    assert!(q["redirect_uri"].ends_with("/oauth/callback"), "{q:?}");
+
+    // A made-up state is refused; the real one (the browser coming back, without the session cookie) signs in.
+    let bad = reqwest::get(format!("{base}/oauth/callback?code=x&state=forged")).await.unwrap();
+    assert_eq!(bad.status(), 400);
+    let back = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    let res = back.get(reqwest::Url::parse_with_params(&format!("{base}/oauth/callback"), [("code", "the-code"), ("state", q["state"].as_str())]).unwrap()).send().await.unwrap();
+    assert_eq!(res.status(), 303, "{}", res.text().await.unwrap());
+    assert_eq!(res.headers()["location"], "/#/mcp");
+    let form = token_forms.lock().unwrap()[0].clone();
+    assert!(form.contains("code=the-code") && form.contains("code_verifier="), "{form}");
+    assert_eq!(r.run.app.mcp_status.lock().unwrap()["gh"]["ok"], true);
+    let list: Value = c.get(format!("{base}/api/mcp")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(list[0]["signed_in"], true);
+
+    r.push("Signed", |_| call("c1", "gh.echo", json!({"text": "in"})));
+    r.push("Signed", |b| {
+        assert_eq!(last_result(b), "echo: in");
+        text("ok")
+    });
+    let t = r.start_task("Signed", "x").await;
+    r.done(&t.id).await;
+
+    // Removing it forgets the tokens.
+    assert!(c.delete(format!("{base}/api/mcp/gh")).send().await.unwrap().status().is_success());
+    assert!(!reagent_tools::cluster::oauth_store(&r.run.app.paths.data, "gh").exists());
+}

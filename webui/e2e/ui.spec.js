@@ -347,6 +347,25 @@ test("an MCP server is added, reported and removed", async ({ page }) => {
   await expect(page.locator("tr", { hasText: "nowhere" })).toHaveCount(0);
 });
 
+test("an OAuth MCP server is signed in to from its row", async ({ page }) => {
+  await page.goto("/#/mcp");
+  const every = page.getByLabel("mcp servers for every task");
+  await every.getByLabel("server name").fill("oauthy");
+  await every.getByLabel("server url").fill("http://127.0.0.1:9/mcp");
+  await every.getByText("sign in with OAuth").click();
+  await expect(every.getByLabel("header env")).toHaveCount(0);
+  await every.getByRole("button", { name: "save and apply" }).click();
+  await expect(every.getByRole("alert")).toContainText("sign in to it", { timeout: 30_000 });
+  const row = page.locator("tr", { hasText: "oauthy" });
+  await expect(row).toContainText("not signed in");
+  // Nothing answers there: the sign-in can't find its authorization server, and says so.
+  await row.getByRole("button", { name: "sign in" }).click();
+  await expect(every.getByRole("alert")).toContainText("authorization server", { timeout: 30_000 });
+  page.once("dialog", (d) => d.accept());
+  await row.getByRole("button", { name: "remove" }).click();
+  await expect(page.locator("tr", { hasText: "oauthy" })).toHaveCount(0);
+});
+
 test("a project's own MCP server is managed on its tab", async ({ page }) => {
   await page.goto("/#/project/site/mcp");
   await page.getByLabel("server name").fill("site-only");

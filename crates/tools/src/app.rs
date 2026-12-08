@@ -149,6 +149,8 @@ pub struct App {
     pub mcp_base: OnceLock<String>,
     /// The added MCP servers as the node runs them: name → {ok, error?, tools?}.
     pub mcp_status: Mutex<std::collections::BTreeMap<String, Value>>,
+    /// OAuth sign-ins to added servers under way.
+    pub sign_ins: crate::oauth::SignIns,
     /// One cluster change at a time.
     applying: tokio::sync::Mutex<()>,
     /// Tool errors in a row, per task (escalation after a kind's `escalate_after`).
@@ -211,6 +213,7 @@ impl App {
             notifier,
             mcp_base: OnceLock::new(),
             mcp_status: Default::default(),
+            sign_ins: Default::default(),
             applying: Default::default(),
             errors_in_a_row: Default::default(),
             fell_back: Default::default(),
@@ -304,7 +307,7 @@ impl App {
         let _one = self.applying.lock().await;
         let base = self.mcp_base.get().ok_or("reagent's MCP servers aren't up")?.clone();
         let custom: Vec<_> = self.store.mcp_servers().await.map_err(|e| e.to_string())?;
-        self.apply_text(crate::cluster::render(&self.config, &base, &custom, &[])).await?;
+        self.apply_text(crate::cluster::render(&self.config, &base, &custom, &[], &self.paths.data)).await?;
         // Until the node runs, or has given up on, each declared server of this version.
         let hub = self.hub()?.clone();
         let ids: Vec<String> = {
@@ -338,7 +341,7 @@ impl App {
             status.insert(m.name.clone(), v);
         }
         if !healthy.is_empty() {
-            self.apply_text(crate::cluster::render(&self.config, &base, &custom, &healthy)).await?;
+            self.apply_text(crate::cluster::render(&self.config, &base, &custom, &healthy, &self.paths.data)).await?;
         }
         for (name, s) in &status {
             if s["ok"] == false && s["error"] != "turned off" {

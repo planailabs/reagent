@@ -679,6 +679,22 @@ pub struct McpCredential {
     pub prefix: String,
 }
 
+/// OAuth for an HTTP MCP server: the person signs in from the web UI; the
+/// tokens are in `<data>/oauth/<name>.json`, refreshed by the node.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct McpOAuth {
+    /// A pre-registered client (none: registered with the server's
+    /// authorization server when signing in).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// The environment variable with that client's secret (a confidential client).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_env: Option<String>,
+    /// Scopes to ask for (none: what the server says it needs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
 fn authorization() -> String {
     "Authorization".into()
 }
@@ -698,6 +714,8 @@ pub struct McpServer {
     pub env: Json<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     pub credential: Option<Json<McpCredential>>,
+    #[serde(default)]
+    pub oauth: Option<Json<McpOAuth>>,
     #[serde(default = "yes")]
     pub lazy: bool,
     #[serde(default)]
@@ -1655,8 +1673,8 @@ impl Store {
     /// Adds or changes a server (by name); the change is noted for a running reagent.
     pub async fn put_mcp_server(&self, m: &McpServer) -> R<()> {
         sqlx::query(
-            "insert into mcp_servers (name, description, url, command, env, credential, lazy, idempotent, enabled, project) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-             on conflict (name) do update set description = $2, url = $3, command = $4, env = $5, credential = $6, lazy = $7, idempotent = $8, enabled = $9, project = $10",
+            "insert into mcp_servers (name, description, url, command, env, credential, lazy, idempotent, enabled, project, oauth) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+             on conflict (name) do update set description = $2, url = $3, command = $4, env = $5, credential = $6, lazy = $7, idempotent = $8, enabled = $9, project = $10, oauth = $11",
         )
         .bind(&m.name)
         .bind(&m.description)
@@ -1668,6 +1686,7 @@ impl Store {
         .bind(&m.idempotent)
         .bind(m.enabled)
         .bind(&m.project)
+        .bind(&m.oauth)
         .execute(&self.pool)
         .await?;
         self.mcp_changed().await

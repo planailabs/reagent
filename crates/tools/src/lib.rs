@@ -20,6 +20,7 @@ pub mod hooks;
 pub mod locks;
 pub mod mcp;
 pub mod notify;
+pub mod oauth;
 pub mod persistent;
 pub mod review;
 pub mod services;

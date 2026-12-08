@@ -89,10 +89,34 @@ pub fn check_mcp(m: &reagent_store::McpServer) -> Result<(), String> {
     {
         return Err("a credential needs the header and the environment variable holding its value".into());
     }
+    if let Some(o) = &m.oauth {
+        if m.url.is_none() {
+            return Err("oauth is for url servers".into());
+        }
+        if m.credential.is_some() {
+            return Err("oauth or a credential header, not both: both set the authorization".into());
+        }
+        if o.0.client_secret_env.is_some() && o.0.client_id.is_none() {
+            return Err("oauth: a client secret goes with a pre-registered client_id".into());
+        }
+    }
     Ok(())
 }
 
-fn custom_block(m: &reagent_store::McpServer) -> String {
+/// Where an added server's OAuth credentials are kept.
+pub fn oauth_store(data: &std::path::Path, name: &str) -> std::path::PathBuf {
+    data.join("oauth").join(format!("{name}.json"))
+}
+
+/// Removes a server's OAuth credentials (it's gone, or signs in afresh).
+pub fn forget_oauth(data: &std::path::Path, name: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(oauth_store(data, name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn custom_block(m: &reagent_store::McpServer, data: &std::path::Path) -> String {
     let mut b = format!("mcp {} {{\n", hcl_str(&m.name));
     if !m.description.is_empty() {
         b.push_str(&format!("  description = {}\n", hcl_str(&m.description)));
@@ -111,6 +135,10 @@ fn custom_block(m: &reagent_store::McpServer) -> String {
     if let Some(c) = &m.credential {
         b.push_str(&format!("  credential = {{ header = {}, env = {}, prefix = {} }}\n", hcl_str(&c.0.header), hcl_str(&c.0.env), hcl_str(&c.0.prefix)));
     }
+    if let Some(o) = &m.oauth {
+        let secret = o.0.client_secret_env.as_ref().map(|e| format!(", client_secret_env = {}", hcl_str(e))).unwrap_or_default();
+        b.push_str(&format!("  oauth = {{ store = {}{secret} }}\n", hcl_str(&oauth_store(data, &m.name).to_string_lossy())));
+    }
     b.push_str(&format!("  nodes = [\"local\"]\n  idempotent = [{}]\n  lazy = {}\n}}\n\n", m.idempotent.0.iter().map(|t| hcl_str(t)).collect::<Vec<_>>().join(", "), m.lazy));
     b
 }
@@ -118,8 +146,9 @@ fn custom_block(m: &reagent_store::McpServer) -> String {
 /// The cluster file; `mcp_base` is where reagent serves its MCP servers
 /// (`http://127.0.0.1:<port>`); `custom` are the servers the person added
 /// (the enabled ones are declared; those in `join` are in every task's
-/// mixture: a server that doesn't start must not block every task).
-pub fn render(c: &Config, mcp_base: &str, custom: &[reagent_store::McpServer], join: &[String]) -> String {
+/// mixture: a server that doesn't start must not block every task); `data`
+/// is reagent's data folder (OAuth servers' credentials are under it).
+pub fn render(c: &Config, mcp_base: &str, custom: &[reagent_store::McpServer], join: &[String], data: &std::path::Path) -> String {
     let custom: Vec<&reagent_store::McpServer> = custom.iter().filter(|m| m.enabled && check_mcp(m).is_ok()).collect();
     let mut out = String::from("# Made by reagent from reagent.hcl at each start; edits here are lost.\nnode \"local\" {\n  capacity = 256\n}\n\n");
     let joined = |m: &&&reagent_store::McpServer| join.iter().any(|j| *j == m.name);
@@ -170,7 +199,7 @@ pub fn render(c: &Config, mcp_base: &str, custom: &[reagent_store::McpServer], j
         ));
     }
     for m in &custom {
-        out.push_str(&custom_block(m));
+        out.push_str(&custom_block(m, data));
     }
     out.push_str(
         "hook \"policy\" {\n  on = \"pre_tool\"\n  run { mcp = { server = \"hooks\", tool = \"policy\" } }\n  timeout = \"150s\"\n  on_lost = \"deny\"\n  idempotent = true\n}\n\n\
@@ -189,7 +218,7 @@ mod tests {
     fn it_is_a_valid_cluster() {
         let mut c = Config::parse(crate::config::EXAMPLE).unwrap();
         c.profile.get_mut("default").unwrap().params.insert("temperature".into(), serde_json::json!(0.2));
-        let text = render(&c, "http://127.0.0.1:9999", &[], &[]);
+        let text = render(&c, "http://127.0.0.1:9999", &[], &[], std::path::Path::new("/data"));
         let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &text)]).unwrap_or_else(|e| panic!("{e}\n{text}"));
         let a = &spec.agents["model-default"];
         assert_eq!(a.model, "deepseek-chat");
@@ -202,17 +231,31 @@ mod tests {
         // Configurable: globally, per profile, or off.
         c.grep_results.over = 0;
         c.profile.get_mut("default").unwrap().grep_results = Some(crate::config::GrepResults { over: 4000, except: vec!["fs.*".into()] });
-        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &[], &[]))]).unwrap();
+        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &[], &[], std::path::Path::new("/data")))]).unwrap();
         let g = spec.agents["model-default"].grep_results.clone().unwrap();
         assert_eq!((g.over(), g.except()), (4000, &["fs.*".to_string()][..]));
         c.profile.get_mut("default").unwrap().grep_results = None;
         c.search_history = false;
-        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &[], &[]))]).unwrap();
+        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &[], &[], std::path::Path::new("/data")))]).unwrap();
         assert!(spec.agents["model-default"].grep_results.is_none() && !spec.agents["model-default"].search_history);
     }
 
     fn server(v: serde_json::Value) -> reagent_store::McpServer {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn oauth_servers_read_their_credentials_from_the_data_folder() {
+        let c = Config::parse(crate::config::EXAMPLE).unwrap();
+        let gh = server(serde_json::json!({"name": "gh", "url": "https://mcp.example/mcp", "oauth": {"client_id": "abc", "client_secret_env": "GH_SECRET"}}));
+        let text = render(&c, "http://x", &[gh], &[], std::path::Path::new("/data"));
+        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &text)]).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        let o = spec.mcps["gh"].oauth.clone().unwrap();
+        assert_eq!((o.store.as_str(), o.client_secret_env.as_deref()), (oauth_store(std::path::Path::new("/data"), "gh").to_str().unwrap(), Some("GH_SECRET")));
+        let e = |v| check_mcp(&server(v)).unwrap_err();
+        assert!(e(serde_json::json!({"name": "a", "command": ["x"], "oauth": {}})).contains("url servers"));
+        assert!(e(serde_json::json!({"name": "a", "url": "https://x", "oauth": {}, "credential": {"env": "T"}})).contains("not both"));
+        assert!(e(serde_json::json!({"name": "a", "url": "https://x", "oauth": {"client_secret_env": "S"}})).contains("client_id"));
     }
 
     #[test]
@@ -222,10 +265,10 @@ mod tests {
         let calc = server(serde_json::json!({"name": "calc", "command": ["calc-mcp", "--precise"], "env": {"KEY": "$CALC_KEY", "MODE": "x"}, "lazy": false}));
         let off = server(serde_json::json!({"name": "off", "url": "https://off/mcp", "enabled": false}));
         let all = [web, calc, off];
-        let text = render(&c, "http://127.0.0.1:1", &all, &[]);
+        let text = render(&c, "http://127.0.0.1:1", &all, &[], std::path::Path::new("/data"));
         let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &text)]).unwrap();
         assert!(spec.mcps.contains_key("web") && !spec.mixtures["task-default"].mcp.contains(&"web".to_string()), "declared, not yet joined");
-        let text = render(&c, "http://127.0.0.1:1", &all, &["web".into(), "calc".into(), "off".into()]);
+        let text = render(&c, "http://127.0.0.1:1", &all, &["web".into(), "calc".into(), "off".into()], std::path::Path::new("/data"));
         let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &text)]).unwrap_or_else(|e| panic!("{e}\n{text}"));
         let mix = &spec.mixtures["task-default"].mcp;
         assert!(mix.contains(&"web".to_string()) && mix.contains(&"calc".to_string()) && !mix.contains(&"off".to_string()), "{mix:?}");
@@ -250,7 +293,7 @@ mod tests {
             server(serde_json::json!({"name": "docs-search", "url": "https://s/mcp", "project": "docs"})),
         ];
         let join: Vec<String> = ["web", "db", "cms"].iter().map(|s| s.to_string()).collect();
-        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &all, &join))]).unwrap();
+        let spec = subnet_cluster::Cluster::parse(&[("cluster.hcl", &render(&c, "http://x", &all, &join, std::path::Path::new("/data")))]).unwrap();
         let default = &spec.mixtures["task-default"].mcp;
         assert!(default.contains(&"web".into()) && !default.contains(&"db".into()), "{default:?}");
         let site = &spec.mixtures["task-default--site"].mcp;

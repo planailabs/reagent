@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -67,6 +67,8 @@ pub fn routes(eps: &Endpoints) -> Router<S> {
         .route("/api/action", post(action))
         .route("/api/tokens", get(tokens).post(add_token))
         .route("/api/tokens/{name}", delete(revoke_token))
+        .route("/api/mcp/{name}/oauth", post(oauth_start))
+        .route("/oauth/callback", get(oauth_callback))
         .merge(eps.routes())
 }
 
@@ -1382,6 +1384,9 @@ async fn mcp_servers(s: S, _: Who, q: McpQ) -> R {
     Ok(Json(json!(list.iter().map(|m| {
         let mut v = json!(m);
         v["status"] = status.get(&m.name).cloned().unwrap_or(json!({"ok": false, "error": "not applied yet"}));
+        if m.oauth.is_some() {
+            v["signed_in"] = json!(reagent_tools::cluster::oauth_store(&s.w.app.paths.data, &m.name).exists());
+        }
         v
     }).collect::<Vec<_>>())))
 }
@@ -1389,7 +1394,7 @@ async fn mcp_servers(s: S, _: Who, q: McpQ) -> R {
 #[derive(Deserialize, JsonSchema)]
 struct PutMcp {
     name: String,
-    /// url or command, headers, env, project, lazy, idempotent, enabled, …: as mcp_server_list shows them.
+    /// url or command, headers, env, oauth ({client_id, client_secret_env, scopes}, all optional: the person signs in on the web UI's mcp page), project, lazy, idempotent, enabled, …: as mcp_server_list shows them.
     #[serde(flatten)]
     fields: Map<String, Value>,
 }
@@ -1416,10 +1421,53 @@ struct McpName {
 
 async fn remove_mcp(s: S, _: Who, b: McpName) -> R {
     let gone = db(s.w.app.store.remove_mcp_server(&b.name).await)?;
+    reagent_tools::cluster::forget_oauth(&s.w.app.paths.data, &b.name).map_err(|e| E(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if gone {
         s.w.app.apply_cluster().await?;
     }
     Ok(Json(json!({"removed": gone})))
+}
+
+/// Starts signing in to an OAuth server: the page the browser goes to. It
+/// comes back to `/oauth/callback` on the host it used for this request.
+async fn oauth_start(State(s): State<S>, Path(name): Path<String>, headers: HeaderMap) -> R {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).ok_or_else(|| E(StatusCode::BAD_REQUEST, "no Host header".into()))?;
+    let proto = headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).unwrap_or("http");
+    let url = s.w.app.oauth_start(&name, &format!("{proto}://{host}/oauth/callback")).await?;
+    Ok(Json(json!({"url": url})))
+}
+
+#[derive(Deserialize)]
+struct OAuthBack {
+    code: Option<String>,
+    state: Option<String>,
+    iss: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+/// Where the authorization server sends the browser back. Outside the
+/// login (the session cookie is SameSite=Strict, so it doesn't come along
+/// from another site): `state` names a sign-in the person started.
+async fn oauth_callback(State(s): State<S>, Query(q): Query<OAuthBack>) -> Response {
+    let r = match (&q.error, &q.code, &q.state) {
+        (Some(e), _, _) => Err(format!("the authorization server said {e}: {}", q.error_description.as_deref().unwrap_or(""))),
+        (None, Some(code), Some(state)) => s.w.app.oauth_finish(state, code, q.iss.as_deref()).await,
+        _ => Err("no code or state came back".into()),
+    };
+    if let (Some(state), Err(_)) = (&q.state, &r) {
+        s.w.app.sign_ins_forget(state);
+    }
+    match r {
+        Ok(name) => {
+            let page = match db(s.w.app.store.mcp_servers().await).ok().and_then(|l| l.into_iter().find(|m| m.name == name)).and_then(|m| m.project) {
+                Some(p) => format!("/#/project/{p}/mcp"),
+                None => "/#/mcp".into(),
+            };
+            axum::response::Redirect::to(&page).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], format!("Signing in didn't work: {e}\n")).into_response(),
+    }
 }
 
 // --- notification buttons ---------------------------------------------------

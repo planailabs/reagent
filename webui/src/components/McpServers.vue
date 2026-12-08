@@ -1,6 +1,6 @@
 <script setup>
 import { inject, onMounted, ref, watch } from "vue";
-import { del, get, put } from "../lib/api.js";
+import { del, get, post, put } from "../lib/api.js";
 
 // A project's own servers, or (none) the ones every task gets.
 const props = defineProps({ project: { type: String, default: null } });
@@ -8,7 +8,7 @@ const live = inject("live");
 const servers = ref([]);
 const error = ref("");
 const busy = ref(false);
-const blank = () => ({ name: "", description: "", kind: "url", url: "", command: "", env: "", header: "Authorization", header_env: "", prefix: "Bearer ", lazy: true, idempotent: "", enabled: true });
+const blank = () => ({ name: "", description: "", kind: "url", url: "", command: "", env: "", header: "Authorization", header_env: "", prefix: "Bearer ", oauth: false, client_id: "", client_secret_env: "", scopes: "", lazy: true, idempotent: "", enabled: true });
 const form = ref(blank());
 
 async function load() {
@@ -26,6 +26,10 @@ function edit(m) {
     header: m.credential?.header || "Authorization",
     header_env: m.credential?.env || "",
     prefix: m.credential?.prefix ?? "Bearer ",
+    oauth: !!m.oauth,
+    client_id: m.oauth?.client_id || "",
+    client_secret_env: m.oauth?.client_secret_env || "",
+    scopes: (m.oauth?.scopes || []).join(" "),
     lazy: m.lazy,
     idempotent: (m.idempotent || []).join(", "),
     enabled: m.enabled,
@@ -41,7 +45,8 @@ async function save() {
     url: f.kind === "url" ? f.url : null,
     command: f.kind === "command" ? f.command.split(/\s+/).filter(Boolean) : null,
     env: Object.fromEntries(f.env.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])),
-    credential: f.kind === "url" && f.header_env ? { header: f.header, env: f.header_env, prefix: f.prefix } : null,
+    credential: f.kind === "url" && !f.oauth && f.header_env ? { header: f.header, env: f.header_env, prefix: f.prefix } : null,
+    oauth: f.kind === "url" && f.oauth ? { client_id: f.client_id || null, client_secret_env: f.client_secret_env || null, scopes: f.scopes.split(/\s+/).filter(Boolean) } : null,
     lazy: f.lazy,
     idempotent: f.idempotent.split(",").map((s) => s.trim()).filter(Boolean),
     enabled: f.enabled,
@@ -49,12 +54,24 @@ async function save() {
   };
   try {
     const r = await put(`/api/mcp/${encodeURIComponent(f.name)}`, body);
-    error.value = r.status?.ok ? `${f.name} runs` : `${f.name} was added, but it doesn't run: ${r.status?.error || "unknown"}`;
+    error.value = r.status?.ok ? `${f.name} runs` : f.oauth ? `${f.name} was added: sign in to it` : `${f.name} was added, but it doesn't run: ${r.status?.error || "unknown"}`;
     form.value = blank();
     await load();
   } catch (e) {
     error.value = e.message;
   } finally {
+    busy.value = false;
+  }
+}
+
+// The server's authorization page; it sends the browser back to reagent, which shows this page again.
+async function signIn(m) {
+  error.value = "";
+  busy.value = true;
+  try {
+    location.href = (await post(`/api/mcp/${encodeURIComponent(m.name)}/oauth`, {})).url;
+  } catch (e) {
+    error.value = e.message;
     busy.value = false;
   }
 }
@@ -81,7 +98,7 @@ watch(() => [live.tick, props.project], load);
         <td class="dim"><code>{{ m.url || (m.command || []).join(" ") }}</code></td>
         <td>{{ m.lazy ? "lazy" : "eager" }}</td>
         <td :class="{ dim: m.status?.ok }">{{ m.status?.ok ? "runs" : m.status?.error }}</td>
-        <td class="row"><button @click="edit(m)">edit</button><button @click="remove(m)">remove</button></td>
+        <td class="row"><button v-if="m.oauth" :disabled="busy" @click="signIn(m)">{{ m.signed_in ? "sign in again" : "sign in" }}</button><button @click="edit(m)">edit</button><button @click="remove(m)">remove</button></td>
       </tr>
     </table>
     <p v-if="!servers.length" class="dim">no servers added</p>
@@ -96,7 +113,13 @@ watch(() => [live.tick, props.project], load);
       </div>
       <template v-if="form.kind === 'url'">
         <input v-model="form.url" placeholder="https://…/mcp" aria-label="server url" />
-        <div class="row">
+        <label><input v-model="form.oauth" type="checkbox" /> sign in with OAuth (once saved: its sign in button)</label>
+        <div v-if="form.oauth" class="row">
+          client id <input v-model="form.client_id" size="18" placeholder="registered when signing in" aria-label="oauth client id" />
+          secret from env <input v-model="form.client_secret_env" size="18" placeholder="none: a public client" aria-label="oauth client secret env" />
+          scopes <input v-model="form.scopes" class="grow" placeholder="what the server asks for" aria-label="oauth scopes" />
+        </div>
+        <div v-else class="row">
           header <input v-model="form.header" size="14" aria-label="header" />
           from env <input v-model="form.header_env" size="18" placeholder="e.g. WEB_MCP_TOKEN" aria-label="header env" />
           prefix <input v-model="form.prefix" size="8" aria-label="prefix" />
