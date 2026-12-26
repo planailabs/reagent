@@ -2,7 +2,7 @@
 
 A resumable coding agent for long-running work on the projects on one machine, built on [subagent-net](../subagent-net) (subnet). You register project folders, start tasks in them (by hand, from cron, from other tasks, or from agents outside over MCP), and watch and steer them in a web interface. Tasks run shell commands (foreground, background, interactive terminals), edit files, work in git worktrees and merge back, and keep notes in a markdown memory per project and a global one.
 
-This document describes reagent as built; the Status section at the end lists what's implemented and what isn't.
+This document describes reagent as built, except sections marked (planned); the Status section at the end lists what's implemented and what isn't.
 
 ## Decisions
 
@@ -318,6 +318,91 @@ Named in: a task's start (`StartTask.locks`, `on_busy`: the web UI's new task fo
 
 **Seen and broken.** The project's **locks** tab lists its locks and the global ones (each holder: a task, a sync round, a merge, a trigger's run, since when; who waits), with a button to break one (the holder is told: a task gets a message). The API: `GET /api/projects/{id}/locks`, `DELETE /api/locks/{project}/{name}` (`project` `global` for a global one); the MCP API's `lock_list`, `lock_break`.
 
+## Machines (planned)
+
+Not built yet; Order of work, below, is the plan. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
+
+| | |
+|---|---|
+| Shape | A remote machine host and supervisor, not a second reagent: one database, one policy, the same tools (`fs.*`, `shell.*`, `pty.*`, `git.*`), so rules, the evaluator and approvals work unchanged. |
+| Not | A subnet node (calls go to the least-loaded node, here the machine matters, and the tools need reagent.db); a mounted or synced folder (commands would run in the wrong place); an added MCP server (command rules only judge `shell.*` and `pty.*`, no worktrees or reviews). |
+| Trust | As with ssh: whoever controls the server can run commands as the machine's user. The machine's own limits (below) stop accidents, not an attacker. |
+
+**The machine layer** (`crates/machine`). Everything a task does to its checkout goes through a `Machine`: `Here` (this process) or `Remote` (a connected `reagent-local`, which runs the same code). Its operations are whole ones, not single file accesses, so each tool call is about one round trip: `read`, `write`, `edit`, `grep`, `glob`, `ls`; git's (`worktree_add`, `status`, `diff`, `merge`, `remove`, …); `context` (AGENTS.md, rules and project skills for a working directory and its touched paths, at once); `exec` and `pty_open` (the dev shell found and wrapped there); a job's output. A file operation carries the task's places; the machine resolves symlinks and answers `outside(<real path>)` for one that leads out, and the server then looks for a rule with a `target` that allows it.
+
+**What's different on a machine:**
+- **Environment:** its own `PATH` (from the user's login shell, read when `reagent-local` starts), never the server's. The project's `env` goes along. Its secrets only if the checkout has `secrets` on (off by default).
+- **Folders:** worktrees and scratchpads are under `reagent-local`'s data folder there (worktrees in the repo, if the project's `worktrees` is `repo`).
+- **Memory** stays on the server, through the `memory.*` tools. A project whose memory is in its `repo` needs a server checkout.
+- **Skills** that live on the server (global, plugins', reagent's own) are copied into the task's scratchpad on the machine when loaded, so their scripts can run.
+- **Job and terminal ids** are `<machine>:<id>` (each supervisor counts its own); the prefix says where a call goes. The server's stay as they are.
+
+**Checkouts.** A project has at most one checkout per machine (`checkouts`: project, machine, path, secrets), the server's being machine `server`; it may have none there. Memory, rules, history and settings are the project's, on every machine. A task records its `machine`; its subtasks and merge reviews run there too. `task_spawn(machine)` may name another one the project has a checkout on: that always asks the person, whatever the rules or the evaluator say. Branches don't travel between machines by themselves (push and fetch do that). At first only on the server: triggers, services, cron and git sync.
+
+**Persistent worktrees** work on a machine as on the server (made or adopted, a task's `home`, merges coming home, `shared` or `exclusive`, the diff and merge in the UI). Each belongs to one checkout: `persistent_worktrees` gets a `machine`, and a name is unique per project and machine, so `release` may exist on the laptop and on the server. Naming one means the one on the task's machine. They're under `reagent-local`'s data folder (`worktrees/<project>/persistent/<name>`), or in the repo if the project's `worktrees` is `repo`; an adopted one stays where it is, and `reagent-local` asks for its folder to be registered if it's outside the registered ones. While the machine is away its worktrees are listed with what was last known of them, marked so, and can't be merged or removed.
+
+**The connection.** `reagent-local` opens a WebSocket to `/api/machine/connect` with its machine token, and says its version, protocol, system and checkouts. Requests come over it as JSON (`rid`, as the supervisor's). For the supervisor's protocol and each live stream the server asks for another one (`dial`), which `reagent-local` opens and joins to its supervisor's Unix socket: no multiplexing of our own, and TCP slows a fast stream down without holding up the rest. Pings every 20 s; without an answer for 60 s the machine is offline. It reconnects by itself, backing off to 30 s. Another protocol version is refused, saying which side is older; `reagent-local update` fetches the server's build.
+
+**Offline.** A call to a machine that's away waits: the task is `waiting` (`wait.kind = "machine"`), the person hears once after a minute, and can cancel. Commands go on running there (the supervisor owns them), and ends that were missed are passed on when it's back. An unreachable machine is never read as a missing worktree or a lost job. The context hook uses what it last read (it has 15 s).
+
+A call cut off by a lost connection must not happen twice. Every operation has a `key`: reading ones are just asked again; `exec` stores its key with the job, so asking again finds the job; for the other changing ones the machine keeps recent answers in memory. If `reagent-local` restarted in between and doesn't know the key, the task is told the change may or may not have been made, and to look first.
+
+**On the machine.** `~/.config/reagent-local/config.hcl` (the platform's config folder) belongs to the machine; the server can't change it:
+
+```hcl
+server = "https://reagent.example"
+folder "~/code/site" {}                       # only these may be checkouts
+deny {
+  paths    = ["~/.ssh/**", "~/.gnupg/**", "~/.aws/**"]   # file tools (these are the default)
+  commands = ["sudo *"]                       # judged piece by piece, like the policy's
+}
+```
+
+File tools and working directories stay in the registered folders and `reagent-local`'s own. A command can still reach whatever the user can: only a sandbox would contain it, and there is none.
+
+`reagent-local login <url>` (asks for the token), `add [folder] [--project <id>]`, `remove`, `list`, `status`, `serve`, `install` (a systemd user unit, a launchd agent on macOS), `update`.
+
+**Tokens.** A machine's token is made in the settings or with `reagent machine add <name>`, shown once, kept hashed (`machines`), revocable (which cuts its connection). It only lets that machine be served: it can't call the API. Nor is it an API token, which counts as an agent outside.
+
+**Terminal interface (later).** `reagent-local` in a folder: the project of that checkout (or an offer to register one), its tasks, a new one, its transcript live, messages, approvals and questions. A client of the web API, not of the runner. It starts tasks in the live checkout, not a worktree, as one expects of a local agent. It acts as the person, so it needs a login of its own: a device token, revocable, accepted by the web API and its live streams.
+
+**Platforms.** Linux x86-64 and arm64 as static musl binaries. macOS as a native build, after.
+
+### Order of work
+
+One commit each (with its tests, and this document), every one leaving reagent working.
+
+*The machine layer: no change in behaviour*
+1. `crates/machine`: `Machine::Here`; the file tools' bodies, `edit` and the path check move into it. The `fs` tests stay as they are.
+2. git moves in; the git tools, the review, persistent worktrees, the sweeper, the left-over-work check and the web API's diff go through it.
+3. Context: AGENTS.md, rules and project skills in one operation, with the last answer kept.
+4. Commands: environment, scratchpad, dev shell and job output behind it; `SpawnArgs.key`.
+
+*The runner*
+
+5. `machines` (migration), tokens, `reagent machine add|list|revoke`, the settings page's list.
+6. `/api/machine/connect`, `Machine::Remote`, `dial`; tested with both ends in one process.
+7. `crates/local`: `login`, `add`, `remove`, `list`, `status`, `serve`, the config and its limits.
+
+*Tasks on machines*
+
+8. `checkouts` (migration: `projects.path` moves there). `projects` must be rebuilt, since SQLite can't drop a unique column, and dropping the old table **deletes every task through `on delete cascade`** unless foreign keys are off, which only works outside a transaction: the file starts with `-- no-transaction`, switches them off, does the rebuild in its own transaction with `foreign_key_check`, and switches them on again. Tested on a filled database; back up reagent.db before the upgrade.
+9. `tasks.machine`; starting there by the UI, the APIs and the CLI; `task_spawn(machine)` and its approval; skills copied.
+10. Persistent worktrees on machines: `persistent_worktrees.machine` in its primary key (migration: the table rebuilt; nothing references it), making, adopting, merging and removing there, `--machine` in the CLI, exclusive ones queuing per machine.
+11. Web UI: the machine picker, a project's checkouts and their persistent worktrees, a machine's state, where a task runs.
+
+*Away and back*
+
+12. Keys and retries; tests that cut the connection before a request arrives, while it runs, and before its answer.
+13. `waiting` for a machine, its notification, missed job ends, terminals attached again.
+
+*Shipping*
+
+14. Static x86-64 and arm64 builds, `install`, `update`. The runner is complete here.
+15. macOS build.
+
+*The terminal interface*: device tokens, then the interface; planned in detail once the runner has been used.
+
 ## Web interface
 
 Vue + Parcel (`webui/`), built into `webui/dist` and embedded in the binary (rust-embed; a debug build reads the folder): served by `reagent up` (hashed assets cached for good, the page and the service worker not); live over SSE (`/api/events`).
@@ -409,6 +494,6 @@ prompts/task.md     the task agent's system prompt
 
 ## Status
 
-Implemented: everything above.
+Implemented: everything above, except what's marked (planned).
 
-Not done (yet): Windows; more than one user; notification buttons for a trigger's approval (it's approved in the inbox or on the tab); a persistent worktree for cron entries and triggers (their tasks start in the project folder).
+Not done (yet): tasks on other machines through `reagent-local`, and its terminal interface (see Machines); Windows; more than one user; notification buttons for a trigger's approval (it's approved in the inbox or on the tab); a persistent worktree for cron entries and triggers (their tasks start in the project folder).
