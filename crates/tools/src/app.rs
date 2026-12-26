@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use reagent_machine::{Context, ContextQuery, Machine};
+use reagent_machine::{Context, ContextQuery, Host, Machine};
 use reagent_store::{Budget, NewTask, Project, Store, Task};
 use reagent_supervisor as sup;
 use serde_json::{Value, json};
@@ -124,6 +124,8 @@ pub struct App {
     pub config: Config,
     pub store: Store,
     pub sup: Arc<sup::Client>,
+    /// The machine reagent runs on.
+    pub here: Machine,
     hub: OnceLock<Arc<Hub>>,
     /// What the web UI hears: `{kind: "task" | "notification" | …, …}`.
     pub events: broadcast::Sender<Value>,
@@ -195,7 +197,9 @@ impl App {
     pub fn new(paths: Paths, config: Config, store: Store, sup: Arc<sup::Client>) -> Arc<App> {
         let (queued_tx, queued_rx) = tokio::sync::mpsc::unbounded_channel();
         let notifier = crate::notify::Notifier::new(config.notify.clone());
+        let here = Machine::Here(Arc::new(Host { data: paths.data.clone(), scratch: paths.scratch.clone(), sup: sup.clone() }));
         Arc::new(App {
+            here,
             paths,
             config,
             store,
@@ -537,6 +541,11 @@ impl App {
         Ok(out)
     }
 
+    /// The machine a task works on.
+    pub fn machine(&self, _t: &Task) -> &Machine {
+        &self.here
+    }
+
     // --- memory and skills ----------------------------------------------
 
     pub fn global_memory(&self) -> Memory {
@@ -551,7 +560,7 @@ impl App {
 
     /// What the checkout says to a task working in `cwd` (having touched these paths).
     pub async fn checkout_context(&self, cwd: &Path, p: &Project, touched: Vec<String>) -> Result<Context, String> {
-        Machine::Here.context(ContextQuery { cwd: cwd.into(), project: (&p.path).into(), touched }).await
+        self.here.context(ContextQuery { cwd: cwd.into(), project: (&p.path).into(), touched }).await
     }
 
     pub async fn skills_for(&self, cwd: &Path, p: &Project) -> Result<Vec<Skill>, String> {
@@ -875,20 +884,6 @@ impl App {
         self.spawn(&t).await
     }
 
-    /// A task's scratchpad, made if it isn't there (the OS may have cleaned its temp folder).
-    pub fn scratchpad(&self, task: &str) -> PathBuf {
-        let d = self.paths.scratch.join(task);
-        if let Err(e) = std::fs::create_dir_all(&d) {
-            tracing::warn!(task, dir = %d.display(), error = %e, "the scratchpad can't be made");
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
-        }
-        d
-    }
-
     /// A task's agent: spawned with its first message (the skills it starts with loaded).
     async fn spawn(&self, t: &Task) -> Result<Task, String> {
         let p = self.project(&t.project).await?;
@@ -897,7 +892,7 @@ impl App {
         let mut preload = String::new();
         for name in t.skills.iter() {
             let s = skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
-            let (body, files) = Machine::Here.skill(&s.dir).await?;
+            let (body, files) = self.machine(t).skill(&s.dir).await?;
             preload.push_str(&format!("\n\n## Skill: {name} (in {})\n\n{body}\n{}", s.dir.display(), if files.is_empty() { String::new() } else { format!("\nIts files: {}\n", files.join(", ")) }));
         }
         // Its kind's role, before what to do.
@@ -922,7 +917,7 @@ impl App {
             p.name,
             p.slug,
             t.cwd,
-            self.scratchpad(&t.id).display(),
+            self.machine(t).scratchpad(&t.id).await?.display(),
             t.prompt.trim(),
             if preload.is_empty() { String::new() } else { format!("\n\n# Skills loaded for this task{preload}") }
         );
@@ -1606,7 +1601,7 @@ impl App {
     /// without a change is taken as its answer).
     async fn worktree_nudge(&self, t: &Task) -> Option<String> {
         let w = &t.worktree.as_ref()?.0;
-        let state = Machine::Here.work_state(&w.path, &w.base).await.ok()?;
+        let state = self.machine(t).work_state(&w.path, &w.base).await.ok()?;
         let (changed, ahead) = state.work().ok()?;
         if changed == 0 && ahead == 0 {
             return None;
@@ -1847,7 +1842,7 @@ impl App {
             (_, Some(s), _) => format!("was ended by signal {s}"),
             _ => "ended".to_string(),
         };
-        let tail = self.mask(&t.project, &sup::tail(&self.paths.data, &j.id, 20)).await;
+        let tail = self.mask(&t.project, &self.machine(&t).tail(&j.id, 20).await).await;
         if t.is_active() || t.state == "done" {
             let _ = self.message(&t.id, &format!("[job {} ({}) {how}]\nlast lines:\n{tail}", j.id, j.name.as_deref().unwrap_or(&j.cmd))).await;
         }

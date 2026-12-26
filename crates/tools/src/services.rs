@@ -628,7 +628,7 @@ async fn start(app: &App, v: &Service, p: &Project, now: i64) {
     let started = async {
         let dir = place(app, v, p).await?;
         let cmd = script_command(app, v, p, &dir)?;
-        app.sup.spawn(SpawnArgs { cmd, cwd: dir.display().to_string(), env: env(app, v, p).await, owner: Some(format!("service:{}", v.id())), name: Some(format!("service {}", v.name)), fg: false, stdin: None }).await.map_err(|e| format!("couldn't start: {e}"))
+        app.sup.spawn(SpawnArgs { cmd, cwd: dir.display().to_string(), env: env(app, v, p).await, owner: Some(format!("service:{}", v.id())), name: Some(format!("service {}", v.name)), fg: false, stdin: None, key: None }).await.map_err(|e| format!("couldn't start: {e}"))
     }
     .await;
     match started {

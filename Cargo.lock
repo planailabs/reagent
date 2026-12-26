@@ -4888,6 +4888,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "hmac 0.12.1",
+ "reagent-machine",
  "reagent-store",
  "reagent-supervisor",
  "reagent-tools",
@@ -4915,6 +4916,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "ignore",
+ "reagent-supervisor",
  "regex",
  "schemars",
  "serde",

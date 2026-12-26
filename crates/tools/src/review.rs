@@ -6,7 +6,6 @@
 //! started, and the previous rejection is handed to the next review.
 
 
-use reagent_machine::Machine;
 use reagent_store::{Project, Task, Worktree};
 
 use crate::app::{App, StartTask};
@@ -64,8 +63,8 @@ pub async fn merge(app: &App, t: &Task, p: &Project, w: &Worktree, head: &str, m
         None => {
             // ponytail: no cap on rejections in a row; the task's budget bounds the back and forth.
             let earlier = reviews.last().filter(|r| matches!(of(r), Some(Review::Rejected(_)))).and_then(|r| r.report.clone());
-            let log = Machine::Here.log(&w.path, &w.base).await.unwrap_or_default();
-            let stat = Machine::Here.diff(&w.path, &w.base, true).await.unwrap_or_default();
+            let log = app.machine(t).log(&w.path, &w.base).await.unwrap_or_default();
+            let stat = app.machine(t).diff(&w.path, &w.base, true).await.unwrap_or_default();
             app.start_task(StartTask {
                 project: p.slug.clone(),
                 title: format!("Review: {}", t.name()),

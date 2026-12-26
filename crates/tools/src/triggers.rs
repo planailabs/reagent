@@ -954,7 +954,7 @@ async fn watch(app: &App, t: &Trigger, p: &Project, now: i64) {
         Ok(c) => c,
         Err(e) => return ended(app, t, p, Some(e.clone()), &e).await,
     };
-    match app.sup.spawn(SpawnArgs { cmd, cwd: p.path.clone(), env: env(app, t, p).await, owner: Some(origin(t)), name: Some(format!("trigger {}", t.name)), fg: false, stdin: None }).await {
+    match app.sup.spawn(SpawnArgs { cmd, cwd: p.path.clone(), env: env(app, t, p).await, owner: Some(origin(t)), name: Some(format!("trigger {}", t.name)), fg: false, stdin: None, key: None }).await {
         Ok(j) => {
             tracing::info!(trigger = %t.id(), job = %j.id, "watcher started");
             update(app, &p.slug, &t.name, |s| {

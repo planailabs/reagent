@@ -18,7 +18,7 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 pub use reagent_machine::files::more;
-use reagent_machine::{FileCall, FileOp, Machine, Refused};
+use reagent_machine::{FileCall, FileOp, Refused};
 use reagent_store::{Project, Task};
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -39,7 +39,7 @@ pub async fn caller(app: &App, ctx: &RequestContext<RoleServer>) -> Result<(Task
 /// directory, the project, its persistent worktree, the memories, its
 /// scratchpad; skills for reading), unless a rule with a matching `target` allows it.
 pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> Result<String, String> {
-    let mut roots = vec![PathBuf::from(&t.cwd), PathBuf::from(&p.path), app.project_memory(p).dir, app.global_memory().dir, app.scratchpad(&t.id)];
+    let mut roots = vec![PathBuf::from(&t.cwd), PathBuf::from(&p.path), app.project_memory(p).dir, app.global_memory().dir, app.machine(t).scratchpad(&t.id).await?];
     // Its persistent worktree, also while it works in a worktree of its own.
     if let Some(n) = &t.home
         && let Ok(Some(h)) = app.store.persistent_worktree(&p.slug, n).await
@@ -47,12 +47,12 @@ pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> R
         roots.push(PathBuf::from(h.path));
     }
     let mut call = FileCall { cwd: PathBuf::from(&t.cwd), roots, op };
-    let mut done = Machine::Here.file(call.clone()).await;
+    let mut done = app.machine(t).file(call.clone()).await;
     // The skills' folders too, for reading; looked for only when it's in no other place.
     if matches!(done, Err(Refused::Outside(_))) && !call.op.writes() {
         call.roots.extend(app.paths.skills.iter().cloned());
         call.roots.extend(app.skills_for(Path::new(&t.cwd), p).await?.into_iter().map(|s| s.dir));
-        done = Machine::Here.file(call.clone()).await;
+        done = app.machine(t).file(call.clone()).await;
     }
     let real = match done {
         Ok(out) => return Ok(out),
@@ -67,7 +67,7 @@ pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> R
         return Err(outside(&shown));
     }
     // Only the place the rule allows: a link changed in between is outside again.
-    match Machine::Here.file(FileCall { roots: vec![real], ..call }).await {
+    match app.machine(t).file(FileCall { roots: vec![real], ..call }).await {
         Ok(out) => Ok(out),
         Err(Refused::Failed(e)) => Err(e),
         Err(Refused::Outside(real)) => Err(outside(&real.display().to_string())),

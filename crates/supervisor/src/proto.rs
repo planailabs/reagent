@@ -23,6 +23,9 @@ pub struct SpawnArgs {
     /// Written to its stdin first (then stdin stays open for `input`).
     #[serde(default)]
     pub stdin: Option<String>,
+    /// The caller's own name for this start: asked again with it (its answer was lost), the job it started is the answer.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -149,6 +152,9 @@ pub struct JobMeta {
     /// Its end was passed on.
     #[serde(default)]
     pub acked: bool,
+    /// The start it came from (`SpawnArgs::key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 impl JobMeta {

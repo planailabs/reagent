@@ -848,7 +848,7 @@ async fn skills(s: S, _: Who, p: ProjectRef) -> R {
     list.sort_by_key(|sk| sk.source == "system");
     let mut out = vec![];
     for sk in &list {
-        let files = reagent_machine::Machine::Here.skill(&sk.dir).await.map(|(_, f)| f).unwrap_or_default();
+        let files = s.w.app.here.skill(&sk.dir).await.map(|(_, f)| f).unwrap_or_default();
         out.push(json!({"name": sk.name, "description": sk.description, "source": sk.source, "dir": sk.dir, "files": files}));
     }
     Ok(Json(json!(out)))
@@ -1337,8 +1337,8 @@ async fn evaluations(s: S, _: Who, r: TaskRef) -> R {
 
 async fn diff(s: S, _: Who, r: TaskRef) -> R {
     let t = s.w.app.task(&r.task).await?;
-    let w = t.worktree.map(|w| w.0).ok_or_else(|| E(StatusCode::NOT_FOUND, "it doesn't work in a worktree".into()))?;
-    let m = reagent_machine::Machine::Here;
+    let w = t.worktree.as_ref().map(|w| w.0.clone()).ok_or_else(|| E(StatusCode::NOT_FOUND, "it doesn't work in a worktree".into()))?;
+    let m = s.w.app.machine(&t);
     Ok(Json(json!({
         "branch": w.branch, "base": w.base, "path": w.path,
         "stat": m.diff(&w.path, &w.base, true).await?,
@@ -1587,7 +1587,7 @@ async fn job_project(s: &S, job: &str) -> Option<String> {
 }
 
 async fn job_output(s: S, _: Who, q: OutQ) -> R {
-    let mut v = sup::output(&s.w.app.paths.data, &q.job, q.from, q.to, q.tail, q.pattern.as_deref())?;
+    let mut v = s.w.app.here.output(&q.job, reagent_machine::Lines { from: q.from, to: q.to, tail: q.tail, pattern: q.pattern }).await?;
     // Secret values never leave as they are.
     if let Some(p) = job_project(&s, &q.job).await {
         for key in ["text", "matches"] {
@@ -1666,8 +1666,7 @@ struct PtyOpen {
 async fn pty_open(s: S, _: Who, o: PtyOpen) -> R {
     let t = s.w.app.task(&o.task).await?;
     let p = s.w.app.project(&t.project).await?;
-    let cmd = reagent_tools::devshell::wrap_terminal(&p, std::path::Path::new(&t.cwd), o.cmd.as_deref(), o.devshell.unwrap_or(true));
-    let m = s.w.app.sup.pty_open(sup::PtyArgs { cmd, cwd: t.cwd.clone(), env: reagent_tools::mcp::shell::env(&s.w.app, &t, &p).await, owner: Some(t.id), cols: o.cols.unwrap_or(120), rows: o.rows.unwrap_or(32) }).await?;
+    let m = reagent_tools::mcp::shell::open_terminal(&s.w.app, &t, &p, o.cmd, t.cwd.clone(), o.devshell, o.cols, o.rows).await?;
     Ok(Json(json!(m)))
 }
 

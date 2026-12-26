@@ -51,6 +51,8 @@ pub struct Supervisor {
     jobs: Mutex<HashMap<String, Job>>,
     ptys: Mutex<HashMap<String, Pty>>,
     next: Mutex<u64>,
+    /// Held while a start with a key looks for its job and makes it.
+    keyed: tokio::sync::Mutex<()>,
     events: broadcast::Sender<Event>,
     stop: tokio_util_free::Stop,
 }
@@ -115,6 +117,7 @@ impl Supervisor {
             jobs: Mutex::new(jobs),
             ptys: Mutex::new(HashMap::new()),
             next: Mutex::new(next),
+            keyed: Default::default(),
             events: broadcast::channel(4096).0,
             stop: Default::default(),
         }))
@@ -350,6 +353,18 @@ impl Supervisor {
     }
 
     async fn spawn(self: &Arc<Self>, a: SpawnArgs) -> Result<JobMeta, String> {
+        if a.key.is_none() {
+            return self.start(a).await;
+        }
+        let _one = self.keyed.lock().await;
+        let started = self.jobs.lock().unwrap().values().find(|j| j.meta.key == a.key).map(|j| j.meta.clone());
+        match started {
+            Some(m) => Ok(m),
+            None => self.start(a).await,
+        }
+    }
+
+    async fn start(self: &Arc<Self>, a: SpawnArgs) -> Result<JobMeta, String> {
         let id = self.id('j');
         let d = job_dir(&self.dir, &id);
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
@@ -373,6 +388,7 @@ impl Supervisor {
             signal: None,
             lost: false,
             acked: false,
+            key: a.key,
         };
         let mut stdin = child.stdin.take();
         if let (Some(text), Some(s)) = (&a.stdin, stdin.as_mut()) {

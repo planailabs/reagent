@@ -376,7 +376,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 1. (done) `crates/machine`: `Machine::Here`; the file tools' bodies, `edit` and the path check move into it. The `fs` tests stay as they are.
 2. (done) git moves in; the git tools, the review, persistent worktrees, the sweeper, the left-over-work check and the web API's diff go through it.
 3. (done) Context: AGENTS.md, rules and project skills in one operation.
-4. Commands: environment, scratchpad, dev shell and job output behind it; `SpawnArgs.key`.
+4. (done) Commands: environment, scratchpad, dev shell and job output behind it; `SpawnArgs.key`.
 
 *The runner*
 
@@ -477,7 +477,7 @@ notify {
 
 ```
 crates/reagent      the binary: up, stop, the CLI; tests (end to end, web, MCP API, notifications, restart, triggers)
-crates/machine      what a task does to its checkout (so far: the file tools, git, and what a checkout says to a task), as plain operations another machine could be asked
+crates/machine      what a task does to its checkout (files, git, what a checkout says to a task, its commands and terminals), as plain operations another machine could be asked
 crates/supervisor   the process/PTY daemon, its client and protocol
 crates/tools        system-skills/ (reagent's docs, embedded); the App (tasks on subnet), the MCP servers, hooks, policy, memory, skills, git, git sync, cron, the sweeper, triggers, notifications, config, the cluster file
 crates/store        reagent.db (sqlx, SQLite, migrations)

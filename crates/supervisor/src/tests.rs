@@ -110,7 +110,7 @@ async fn jobs_of_a_dead_supervisor_are_lost() {
     let dir = tempfile::tempdir().unwrap();
     let d = server::job_dir(dir.path(), "j7");
     std::fs::create_dir_all(&d).unwrap();
-    let running = JobMeta { id: "j7".into(), cmd: "sleep 9".into(), cwd: "/".into(), owner: None, name: None, pid: Some(1), fg: false, backgrounded: false, started: 1, ended: None, exit: None, signal: None, lost: false, acked: false };
+    let running = JobMeta { id: "j7".into(), cmd: "sleep 9".into(), cwd: "/".into(), owner: None, name: None, pid: Some(1), fg: false, backgrounded: false, started: 1, ended: None, exit: None, signal: None, lost: false, acked: false, key: None };
     std::fs::write(d.join("meta.json"), serde_json::to_vec(&running).unwrap()).unwrap();
     let s = start_in(dir).await;
     let m = s.client.job("j7").await.unwrap();
@@ -202,4 +202,21 @@ fn output_ranges() {
     let v = output(dir.path(), "j1", None, None, Some(3), None).unwrap();
     assert_eq!((v["from"].as_u64(), v["next"].is_null()), (Some(498), true));
     assert_eq!(tail(dir.path(), "j1", 2), "l499\nl500");
+}
+
+#[tokio::test]
+async fn a_start_asked_twice_with_its_key_is_one_job() {
+    let s = start().await;
+    let (c, d) = (&s.client, &s.dir);
+    let a = SpawnArgs { key: Some("k1".into()), ..args("echo once >> ran; sleep 0.2", d.path()) };
+    // At the same time, and again once it ended.
+    let (x, y) = tokio::join!(c.spawn(a.clone()), c.spawn(a.clone()));
+    let id = x.unwrap().id;
+    assert_eq!(y.unwrap().id, id);
+    c.wait(&id, 5000).await.unwrap();
+    let again = c.spawn(a).await.unwrap();
+    assert_eq!((again.id.as_str(), again.exit), (id.as_str(), Some(0)));
+    assert_eq!(std::fs::read_to_string(d.path().join("ran")).unwrap(), "once\n");
+    let other = c.spawn(SpawnArgs { key: Some("k2".into()), ..args("true", d.path()) }).await.unwrap();
+    assert_ne!(other.id, id);
 }

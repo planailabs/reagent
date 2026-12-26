@@ -1,46 +1,18 @@
-//! Commands in a project's nix dev shell: `nix develop <flake>[#attr]
-//! --command …` per command (exact, no cached environment to go stale).
+//! A project's nix dev shell settings, for its commands (`reagent_machine::devshell`).
 
 use std::path::Path;
 
+pub use reagent_machine::devshell::{DevShell, sh_quote};
 use reagent_store::Project;
 
-/// Quotes a word for `sh`.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
+/// The project's dev shell; none when a command opted out (`use_it` false).
+pub fn of(p: &Project, use_it: bool) -> Option<DevShell> {
+    use_it.then(|| DevShell { project: (&p.path).into(), mode: p.devshell.clone(), attr: p.devshell_attr.clone() })
 }
 
-/// The flake whose dev shell a command in `cwd` runs in: the working
-/// directory's (a worktree has the branch's), else the project's; none
-/// when it's off, or auto and there's no flake.nix.
-pub fn flake_for(p: &Project, cwd: &Path) -> Option<String> {
-    let dir = [cwd, Path::new(&p.path)].into_iter().find(|d| d.join("flake.nix").is_file());
-    let dir = match p.devshell.as_str() {
-        "off" => return None,
-        "on" => dir.unwrap_or(Path::new(&p.path)),
-        _ => dir?,
-    };
-    Some(match p.devshell_attr.as_deref().map(|a| a.trim().trim_start_matches(".#").trim_start_matches('#')).filter(|a| !a.is_empty()) {
-        Some(attr) => format!("{}#{attr}", dir.display()),
-        None => dir.display().to_string(),
-    })
-}
-
-/// A command line run in the dev shell (or as it is: `use_it` false, or no shell).
+/// A command line of the server's own (a trigger's, a service's) in the dev shell, or as it is.
 pub fn wrap(p: &Project, cwd: &Path, cmd: &str, use_it: bool) -> String {
-    match flake_for(p, cwd).filter(|_| use_it) {
-        Some(flake) => format!("nix develop {} --command sh -c {}", sh_quote(&flake), sh_quote(cmd)),
-        None => cmd.to_string(),
-    }
-}
-
-/// A terminal's command: the dev shell's (interactive) shell, or a command in it.
-pub fn wrap_terminal(p: &Project, cwd: &Path, cmd: Option<&str>, use_it: bool) -> Option<String> {
-    match (flake_for(p, cwd).filter(|_| use_it), cmd) {
-        (Some(flake), Some(c)) => Some(format!("nix develop {} --command sh -c {}", sh_quote(&flake), sh_quote(c))),
-        (Some(flake), None) => Some(format!("nix develop {}", sh_quote(&flake))),
-        (None, c) => c.map(String::from),
-    }
+    of(p, use_it).map(|d| d.wrap(cwd, cmd)).unwrap_or_else(|| cmd.to_string())
 }
 
 pub fn check(devshell: &str) -> Result<(), String> {
@@ -69,9 +41,9 @@ mod tests {
         assert!(wrap(&p, &proj, "make", true).contains(&format!("'{}#ci'", proj.display())));
         p.devshell = "off".into();
         assert_eq!(wrap(&p, &proj, "make", true), "make");
-        assert_eq!(wrap_terminal(&p, &proj, None, true), None, "off: the user's shell");
+        assert_eq!(of(&p, true).unwrap().wrap_terminal(&proj, None), None, "off: the user's shell");
         p.devshell = "on".into();
-        assert!(wrap_terminal(&p, &proj, None, true).unwrap().starts_with("nix develop "));
+        assert!(of(&p, true).unwrap().wrap_terminal(&proj, None).unwrap().starts_with("nix develop "));
         assert!(check("sometimes").is_err());
         // The quoting holds against sh.
         let out = std::process::Command::new("sh").arg("-c").arg(format!("printf %s {}", sh_quote("it's \"$HOME\" `x`"))).output().unwrap();

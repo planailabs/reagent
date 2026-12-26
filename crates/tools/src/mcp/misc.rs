@@ -365,7 +365,7 @@ impl SkillTools {
         let (t, p) = caller(&self.0, &ctx).await?;
         let skills = self.0.skills_for(Path::new(&t.cwd), &p).await?;
         let s = skills.iter().find(|s| s.name == a.name).ok_or_else(|| format!("no skill {:?} (skills.skill_list lists them)", a.name))?;
-        let (body, files) = reagent_machine::Machine::Here.skill(&s.dir).await?;
+        let (body, files) = self.0.machine(&t).skill(&s.dir).await?;
         Ok(format!("# Skill {} (in {})\n\n{body}{}", s.name, s.dir.display(), if files.is_empty() { String::new() } else { format!("\n\nFiles: {}", files.join(", ")) }))
     }
 }

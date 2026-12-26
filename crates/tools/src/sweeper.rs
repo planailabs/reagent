@@ -8,7 +8,6 @@
 //! proposal and they're applied.
 
 
-use reagent_machine::Machine;
 use reagent_store::{Project, Task};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -133,9 +132,9 @@ pub struct Candidate {
 }
 
 /// What's left in a finished task's own worktree, if anything.
-async fn leftover(t: &Task) -> Option<String> {
+async fn leftover(app: &App, t: &Task) -> Option<String> {
     let w = &t.worktree.as_ref()?.0;
-    let (changed, ahead) = Machine::Here.work_state(&w.path, &w.base).await.ok()?.work().ok()?;
+    let (changed, ahead) = app.machine(t).work_state(&w.path, &w.base).await.ok()?.work().ok()?;
     (changed + ahead > 0).then(|| format!("its worktree {} ({}) has {changed} uncommitted file(s) and {ahead} commit(s) not in {}", w.path, w.branch, w.base))
 }
 
@@ -153,7 +152,7 @@ pub async fn candidates(app: &App, now: i64, older_than: i64) -> Vec<Candidate> 
         let why = match t.state.as_str() {
             "waiting" => format!("waiting for {}", t.wait.as_ref().and_then(|w| w.0["kind"].as_str().map(str::to_string)).unwrap_or_else(|| "something".into())),
             "failed" | "paused" | "queued" => t.state.clone(),
-            "done" | "cancelled" => match leftover(&t).await {
+            "done" | "cancelled" => match leftover(app, &t).await {
                 Some(l) => format!("{}, but {l}", t.state),
                 None => continue,
             },
@@ -386,7 +385,7 @@ async fn drop_worktree(app: &App, id: &str) -> Result<String, String> {
     }
     let w = t.worktree.as_ref().map(|w| w.0.clone()).ok_or_else(|| format!("{} has no worktree", t.name()))?;
     let p = app.project(&t.project).await?;
-    Machine::Here.remove_worktree(crate::git::Remove { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), discard: true }).await?;
+    app.machine(&t).remove_worktree(crate::git::Remove { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), discard: true }).await?;
     let back = match &t.home {
         Some(n) => app.worktrees().get(&p.slug, n).await.map(|h| h.path).unwrap_or_else(|_| p.path.clone()),
         None => p.path.clone(),

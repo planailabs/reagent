@@ -9,6 +9,7 @@ name = "reagent"
 path = "src/main.rs"
 
 [dependencies]
+reagent-machine.workspace = true
 reagent-store.workspace = true
 reagent-supervisor.workspace = true
 reagent-tools.workspace = true

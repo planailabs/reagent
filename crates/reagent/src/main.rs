@@ -819,7 +819,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                     budget.minutes = budget.minutes.or(p.budget.minutes);
                     let kind_profile = req.kind.as_deref().and_then(|k| config.kind.get(k)).and_then(|k| k.profile.clone());
                     let home = match req.worktree.as_deref().filter(|w| !w.trim().is_empty()) {
-                        Some(n) => Some(reagent_tools::persistent::Worktrees { store: &store, data: &data }.get(&p.slug, n).await.map_err(anyhow::Error::msg)?),
+                        Some(n) => Some(reagent_tools::persistent::Worktrees { store: &store, data: &data, machine: reagent_machine::Machine::here(&data) }.get(&p.slug, n).await.map_err(anyhow::Error::msg)?),
                         None => None,
                     };
                     let t = queue(&p, req.title.trim().to_string(), req.prompt, "cli", req.skills, req.profile.or(kind_profile), req.kind, Some(budget), home, locks).await?;
@@ -1029,7 +1029,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
         }
         Cmd::Worktree { cmd } => {
             let store = reagent_store::Store::open(&data.join("reagent.db")).await?;
-            let w = reagent_tools::persistent::Worktrees { store: &store, data: &data };
+            let w = reagent_tools::persistent::Worktrees { store: &store, data: &data, machine: reagent_machine::Machine::here(&data) };
             let m = anyhow::Error::msg;
             let line = |i: &reagent_tools::persistent::WorktreeInfo| {
                 let ahead = i.ahead.map(|n| format!("{n} ahead")).unwrap_or_else(|| "?".into());

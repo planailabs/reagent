@@ -3,37 +3,88 @@
 //! data, so it can be asked of another machine.
 
 pub mod context;
+pub mod devshell;
 pub mod edit;
 pub mod files;
 pub mod git;
+pub mod host;
 pub mod rules;
 pub mod skills;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use context::{Context, ContextQuery};
 pub use files::{FileCall, FileOp, Refused};
 use git::{Found, GitOp, Merged, WorkState};
+pub use host::{Exec, Host, Lines, Terminal};
+use reagent_supervisor::{self as sup, JobMeta, PtyMeta};
 
 /// Where a checkout is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum Machine {
     /// This process's.
-    Here,
+    Here(Arc<Host>),
 }
 
 impl Machine {
+    /// This process's machine, with reagent's data folder `data` (the supervisor's socket is in it).
+    pub fn here(data: &Path) -> Machine {
+        Machine::Here(Arc::new(Host { data: data.into(), scratch: std::env::temp_dir().join("reagent-scratch"), sup: sup::Client::new(&data.join("supervisor.sock")) }))
+    }
+
+    /// The supervisor its commands and terminals are on.
+    pub fn sup(&self) -> &Arc<sup::Client> {
+        match self {
+            Machine::Here(h) => &h.sup,
+        }
+    }
+
+    /// Starts a task's command.
+    pub async fn exec(&self, e: Exec) -> Result<JobMeta, String> {
+        match self {
+            Machine::Here(h) => h.exec(e).await,
+        }
+    }
+
+    pub async fn terminal(&self, t: Terminal) -> Result<PtyMeta, String> {
+        match self {
+            Machine::Here(h) => h.terminal(t).await,
+        }
+    }
+
+    /// Some lines of a job's output, numbered (`reagent_supervisor::output`).
+    pub async fn output(&self, job: &str, l: Lines) -> Result<serde_json::Value, String> {
+        match self {
+            Machine::Here(h) => sup::output(&h.data, job, l.from, l.to, l.tail, l.pattern.as_deref()),
+        }
+    }
+
+    /// The last `n` lines of a job's output, as one text.
+    pub async fn tail(&self, job: &str, n: usize) -> String {
+        match self {
+            Machine::Here(h) => sup::tail(&h.data, job, n),
+        }
+    }
+
+    /// A task's scratchpad there, made if it isn't.
+    pub async fn scratchpad(&self, task: &str) -> Result<PathBuf, String> {
+        match self {
+            Machine::Here(h) => Ok(h.scratchpad(task)),
+        }
+    }
+
     pub async fn file(&self, call: FileCall) -> Result<String, Refused> {
         match self {
             // Disk work: off the async threads.
-            Machine::Here => tokio::task::spawn_blocking(move || files::run(&call)).await.map_err(|e| Refused::Failed(e.to_string()))?,
+            Machine::Here(_) => tokio::task::spawn_blocking(move || files::run(&call)).await.map_err(|e| Refused::Failed(e.to_string()))?,
         }
     }
 
     /// The checkout's AGENTS.md files, rules and skills.
     pub async fn context(&self, q: ContextQuery) -> Result<Context, String> {
         match self {
-            Machine::Here => tokio::task::spawn_blocking(move || context::read(&q)).await.map_err(|e| e.to_string()),
+            Machine::Here(_) => tokio::task::spawn_blocking(move || context::read(&q)).await.map_err(|e| e.to_string()),
         }
     }
 
@@ -41,13 +92,13 @@ impl Machine {
     pub async fn skill(&self, dir: &Path) -> Result<(String, Vec<String>), String> {
         let dir = dir.to_path_buf();
         match self {
-            Machine::Here => tokio::task::spawn_blocking(move || skills::load(&dir)).await.map_err(|e| e.to_string())?,
+            Machine::Here(_) => tokio::task::spawn_blocking(move || skills::load(&dir)).await.map_err(|e| e.to_string())?,
         }
     }
 
     async fn git<T: serde::de::DeserializeOwned>(&self, op: GitOp) -> Result<T, String> {
         let v = match self {
-            Machine::Here => tokio::task::spawn_blocking(move || git::run(&op)).await.map_err(|e| e.to_string())??,
+            Machine::Here(_) => tokio::task::spawn_blocking(move || git::run(&op)).await.map_err(|e| e.to_string())??,
         };
         serde_json::from_value(v).map_err(|e| e.to_string())
     }
@@ -62,7 +113,7 @@ impl Machine {
     }
 
     /// The worktrees git has besides the project folder; `known` marks those among these paths.
-    pub async fn worktrees(&self, project: &Path, known: Vec<std::path::PathBuf>) -> Result<Vec<Found>, String> {
+    pub async fn worktrees(&self, project: &Path, known: Vec<PathBuf>) -> Result<Vec<Found>, String> {
         self.git(GitOp::Worktrees { project: project.into(), known }).await
     }
 
