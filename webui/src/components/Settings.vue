@@ -190,7 +190,7 @@ onMounted(() => {
       the token for <span class="hi">{{ newToken.name }}</span> (shown only now): <code>{{ newToken.token }}</code>
       <div class="dim">send it as <code>Authorization: Bearer …</code></div>
     </div>
-    <h2>machines <span class="dim">(other computers of yours for tasks to work on; in the making: nothing connects yet)</span></h2>
+    <h2>machines <span class="dim">(other computers of yours for tasks to work on; in the making: reagent-local connects one, tasks can't run there yet)</span></h2>
     <Machines />
     <h2>global memory</h2>
     <Memory scope="global" />

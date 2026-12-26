@@ -22,7 +22,7 @@ async fn host(d: &Path) -> Arc<Host> {
     while sup.ping().await.is_err() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    Arc::new(Host { data: d.into(), scratch: d.join("scratch"), sup })
+    Arc::new(Host::new(d, &d.join("scratch"), sup))
 }
 
 async fn machine(r: &R, name: &str) -> Machine {
@@ -91,4 +91,56 @@ async fn a_machine_connects_works_and_goes_with_its_token() {
     r.run.app.store.add_machine("other", &reagent_web::auth::token_hash("rgm_o")).await.unwrap();
     let s = reqwest::Client::new().get(format!("{base}/api/machine/stream/abc")).bearer_auth("rgm_o").header("connection", "upgrade").header("upgrade", "websocket").header("sec-websocket-version", "13").header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==").send().await.unwrap();
     assert_eq!(s.status(), 404);
+}
+
+#[tokio::test]
+async fn reagent_local_serves_by_its_config_and_comes_back_when_cut_off() {
+    let r = start().await;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let p = reagent_local::config::Paths { config: root.join("config"), data: root.join("data") };
+    let (site, other) = (root.join("site"), root.join("other"));
+    for f in [&site, &other] {
+        std::fs::create_dir_all(f).unwrap();
+        std::fs::write(f.join("a.txt"), "hi").unwrap();
+    }
+    std::fs::create_dir_all(&p.data).unwrap();
+    // Its supervisor runs already.
+    let _host = host(&p.data).await;
+    let token = reagent_web::auth::machine_token();
+    r.run.app.store.add_machine("laptop", &reagent_web::auth::token_hash(&token)).await.unwrap();
+    assert!(reagent_local::check(&r.run.web_url, &token).await.is_ok() && reagent_local::check(&r.run.web_url, "rgm_no").await.is_err());
+    p.sign_in(&r.run.web_url, &token).unwrap();
+    p.add(&site).unwrap();
+    let p2 = p.clone();
+    let serving = tokio::spawn(async move { reagent_local::serve(&p2, Path::new("/nonexistent")).await });
+    let m = machine(&r, "laptop").await;
+    assert!(reagent_local::running(&p).unwrap());
+    assert!(reagent_local::serve(&p, Path::new("/nonexistent")).await.unwrap_err().to_string().contains("serves already"));
+    let read = async |m: &Machine, f: &Path| m.file(FileCall { cwd: f.into(), roots: vec!["/".into()], op: serde_json::from_value(json!({"read": {"path": "a.txt"}})).unwrap() }).await;
+    assert!(read(&m, &site).await.is_ok());
+    assert!(read(&m, &other).await.is_err());
+    // Registered while it serves: it counts at once.
+    p.add(&other).unwrap();
+    let mut ok = false;
+    for _ in 0..100 {
+        ok = read(&m, &other).await.is_ok();
+        if ok {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(ok);
+    // Cut off: it comes back by itself.
+    r.run.app.disconnect_machine("laptop");
+    let Machine::Remote(old) = &m else { panic!() };
+    tokio::time::timeout(Duration::from_secs(10), old.ended()).await.unwrap();
+    let m = machine(&r, "laptop").await;
+    assert!(read(&m, &site).await.is_ok());
+    // Its token revoked: it says so and stops.
+    r.run.app.store.revoke_machine("laptop").await.unwrap();
+    r.run.app.disconnect_machine("laptop");
+    let e = tokio::time::timeout(Duration::from_secs(20), serving).await.unwrap().unwrap().unwrap_err();
+    assert!(e.to_string().contains("doesn't let this machine in"), "{e}");
+    assert!(!reagent_local::running(&p).unwrap());
 }

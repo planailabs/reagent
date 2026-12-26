@@ -1,6 +1,9 @@
 //! reagent-local: serves this machine to a reagent elsewhere. It connects
 //! out to it, so nothing here listens.
 
+pub mod config;
+mod serve;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,6 +15,8 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+pub use serve::{running, serve};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -45,6 +50,13 @@ async fn open(server: &str, token: &str, path: &str) -> Result<Ws, Ended> {
     }
 }
 
+/// Whether the server takes this token.
+pub async fn check(server: &str, token: &str) -> Result<(), Ended> {
+    let mut ws = open(server, token, "/api/machine/connect").await?;
+    let _ = ws.close(None).await;
+    Ok(())
+}
+
 /// Serves this machine over one connection, until it ends.
 pub async fn connect(server: &str, token: &str, host: Arc<Host>) -> Ended {
     let ws = match open(server, token, "/api/machine/connect").await {
@@ -59,7 +71,7 @@ pub async fn connect(server: &str, token: &str, host: Arc<Host>) -> Ended {
         Box::pin(async move {
             let sup = UnixStream::connect(&socket).await.map_err(|e| format!("the supervisor here can't be reached: {e}"))?;
             let ws = open(&server, &token, &format!("/api/machine/stream/{id}")).await.map_err(|e| format!("{e:?}"))?;
-            tokio::spawn(pump(ws, sup));
+            tokio::spawn(pump(ws, remote::guarded(Box::new(sup))));
             Ok(())
         })
     });

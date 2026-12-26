@@ -4915,11 +4915,23 @@ dependencies = [
 name = "reagent-local"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "directories",
  "futures",
+ "globset",
+ "hcl-rs",
  "reagent-machine",
+ "reagent-supervisor",
+ "rpassword",
  "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

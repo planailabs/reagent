@@ -2,12 +2,14 @@
 //! Each operation is a whole one (a search, not its file reads) and plain
 //! data, so it can be asked of another machine.
 
+pub mod commands;
 pub mod context;
 pub mod devshell;
 pub mod edit;
 pub mod files;
 pub mod git;
 pub mod host;
+pub mod limits;
 pub mod remote;
 pub mod rules;
 pub mod skills;
@@ -49,7 +51,7 @@ pub enum Machine {
 impl Machine {
     /// This process's machine, with reagent's data folder `data` (the supervisor's socket is in it).
     pub fn here(data: &Path) -> Machine {
-        Machine::Here(Arc::new(Host { data: data.into(), scratch: std::env::temp_dir().join("reagent-scratch"), sup: sup::Client::new(&data.join("supervisor.sock")) }))
+        Machine::Here(Arc::new(Host::new(data, &std::env::temp_dir().join("reagent-scratch"), sup::Client::new(&data.join("supervisor.sock")))))
     }
 
     /// The supervisor its commands and terminals are on.
@@ -102,7 +104,10 @@ impl Machine {
     pub async fn file(&self, call: FileCall) -> Result<String, Refused> {
         match self {
             // Disk work: off the async threads.
-            Machine::Here(_) => tokio::task::spawn_blocking(move || files::run(&call)).await.map_err(|e| Refused::Failed(e.to_string()))?,
+            Machine::Here(h) => {
+                let limits = h.limits();
+                tokio::task::spawn_blocking(move || files::run(&call, &limits)).await.map_err(|e| Refused::Failed(e.to_string()))?
+            }
             Machine::Remote(r) => r.ask::<Result<String, Refused>>(Ask::File(call)).await.map_err(Refused::Failed)?,
         }
     }

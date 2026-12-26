@@ -358,9 +358,11 @@ deny {
 }
 ```
 
+It's read again when it changes (one that can't be read leaves the limits as they were), and it and the token next to it (mode 0600) are always denied. The limits are checked before anything is done there, and the streams to its supervisor only take what concerns jobs and terminals that are there: starting one is asked for where the limits are.
+
 File tools and working directories stay in the registered folders and `reagent-local`'s own. A command can still reach whatever the user can: only a sandbox would contain it, and there is none.
 
-`reagent-local login <url>` (asks for the token), `add [folder] [--project <id>]`, `remove`, `list`, `status`, `serve`, `install` (a systemd user unit, a launchd agent on macOS), `update`.
+`reagent-local login <url>` (asks for the token; `http://` to another computer only with `--insecure`), `add [folder]` (`--project <id>` with step 8), `remove`, `list`, `status`, `serve`, `install` (a systemd user unit, a launchd agent on macOS), `update`.
 
 **Tokens.** A machine's token is made in the settings or with `reagent machine add <name>`, shown once, kept hashed (`machines`), revocable (which cuts its connection). It only lets that machine be served: it can't call the API. Nor is it an API token, which counts as an agent outside.
 
@@ -382,7 +384,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 
 5. (done) `machines` (migration), tokens, `reagent machine add|list|revoke`, the settings page's list.
 6. (done) `/api/machine/connect`, `Machine::Remote`, `dial`; tested with both ends in one process.
-7. `crates/local`: `login`, `add`, `remove`, `list`, `status`, `serve`, the config and its limits.
+7. (done) `crates/local`: `login`, `add`, `remove`, `list`, `status`, `serve`, the config and its limits.
 
 *Tasks on machines*
 
@@ -478,7 +480,7 @@ notify {
 ```
 crates/reagent      the binary: up, stop, the CLI; tests (end to end, web, MCP API, notifications, restart, triggers)
 crates/machine      what a task does to its checkout (files, git, what a checkout says to a task, its commands and terminals), as plain operations, done here or asked of another machine
-crates/local        reagent-local: the connection from another machine (so far a library)
+crates/local        reagent-local: serves another machine to reagent (its config and limits, the connection)
 crates/supervisor   the process/PTY daemon, its client and protocol
 crates/tools        system-skills/ (reagent's docs, embedded); the App (tasks on subnet), the MCP servers, hooks, policy, memory, skills, git, git sync, cron, the sweeper, triggers, notifications, config, the cluster file
 crates/store        reagent.db (sqlx, SQLite, migrations)

@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::limits::{self, Limits};
 use crate::{Context, ContextQuery, Exec, FileCall, Host, Lines, Terminal, context, files, git, skills};
 
 /// What both sides must agree on: raised when an operation changes its meaning.
@@ -191,12 +192,69 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
     tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
+/// Whether this machine lets it (files are checked where their links lead: `files::run`).
+fn check(a: &Ask, l: &Limits) -> Result<(), String> {
+    match a {
+        Ask::Hello(_) | Ask::Refused(_) | Ask::Dial(_) | Ask::File(_) => Ok(()),
+        Ask::Git(op) => op.places().into_iter().try_for_each(|p| l.place(p)),
+        Ask::Context(q) => l.place(&q.cwd).and_then(|_| l.place(&q.project)),
+        Ask::Skill(dir) => l.place(dir),
+        Ask::Exec(e) => limits::id(&e.task).and_then(|_| l.place(e.cwd.as_ref())).and_then(|_| l.command(&e.cmd)),
+        Ask::Terminal(t) => limits::id(&t.task).and_then(|_| l.place(t.cwd.as_ref())).and_then(|_| l.command(t.cmd.as_deref().unwrap_or_default())),
+        Ask::Output { job, .. } | Ask::Tail { job, .. } => limits::id(job),
+        Ask::Scratchpad(task) => limits::id(task),
+    }
+}
+
+/// What the server may ask of the supervisor itself: jobs and terminals that
+/// are there. Starting one goes through `Ask`, where the limits are.
+const SUPERVISOR: [&str; 14] = ["ping", "jobs", "job", "wait", "background", "input", "kill", "ack", "pty_send", "pty_screen", "pty_resize", "pty_close", "ptys", "subscribe"];
+
+/// A stream to the supervisor for the server: anything else is refused.
+pub fn guarded(sup: Stream) -> Stream {
+    let (near, far) = tokio::io::duplex(256 * 1024);
+    let (sr, mut sw) = tokio::io::split(sup);
+    let (fr, fw) = tokio::io::split(far);
+    // Whole lines from two sides.
+    let fw = Arc::new(tokio::sync::Mutex::new(fw));
+    let out = fw.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(fr).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+            let op = v["op"].as_str().unwrap_or_default();
+            let sent = if SUPERVISOR.contains(&op) {
+                // As it was understood here, not as it was written.
+                sw.write_all(format!("{v}\n").as_bytes()).await
+            } else {
+                out.lock().await.write_all(format!("{}\n", json!({"rid": v["rid"], "err": format!("{op:?} isn't for the server to ask of a machine's supervisor")})).as_bytes()).await
+            };
+            if sent.is_err() {
+                break;
+            }
+        }
+        let _ = sw.shutdown().await;
+    });
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(sr).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            if fw.lock().await.write_all(format!("{l}\n").as_bytes()).await.is_err() {
+                break;
+            }
+        }
+        let _ = fw.lock().await.shutdown().await;
+    });
+    Box::new(near)
+}
+
 async fn answer(host: &Arc<Host>, dial: &Dial, a: Ask) -> Result<Value, String> {
+    let limits = host.limits();
+    check(&a, &limits)?;
     Ok(match a {
         Ask::Hello(_) => json!(Hello::here()),
         Ask::Refused(_) => json!(null),
         Ask::Dial(id) => json!(dial(id).await?),
-        Ask::File(c) => json!(blocking(move || files::run(&c)).await?),
+        Ask::File(c) => json!(blocking(move || files::run(&c, &limits)).await?),
         Ask::Git(op) => blocking(move || git::run(&op)).await??,
         Ask::Context(q) => json!(blocking::<Context>(move || context::read(&q)).await?),
         Ask::Skill(dir) => json!(blocking(move || skills::load(&dir)).await??),
@@ -214,7 +272,7 @@ mod tests {
     use crate::{FileOp, Machine, Refused};
 
     /// A machine served over a stream in this process, its supervisor included.
-    async fn served(d: &std::path::Path) -> (Arc<Remote>, Machine, CancellationToken) {
+    async fn served(d: &std::path::Path, limits: Limits) -> (Arc<Remote>, Machine, CancellationToken) {
         let server = sup::server::Supervisor::new(d).unwrap();
         let socket = d.join("supervisor.sock");
         let sk = socket.clone();
@@ -222,7 +280,8 @@ mod tests {
         while !socket.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let host = Arc::new(Host { data: d.into(), scratch: d.join("scratch"), sup: sup::Client::new(&socket) });
+        let host = Arc::new(Host::new(d, &d.join("scratch"), sup::Client::new(&socket)));
+        host.set_limits(limits);
         let (near, far) = tokio::io::duplex(1024);
         let cell: Arc<Mutex<Option<Arc<Remote>>>> = Default::default();
         let c2 = cell.clone();
@@ -231,7 +290,7 @@ mod tests {
             Box::pin(async move {
                 let s = tokio::net::UnixStream::connect(&socket).await.map_err(|e| e.to_string())?;
                 assert!(remote.expects(&id) && !remote.expects("another"));
-                assert!(remote.brought(&id, Box::new(s)));
+                assert!(remote.brought(&id, guarded(Box::new(s))));
                 Ok(())
             })
         });
@@ -249,7 +308,7 @@ mod tests {
     async fn a_machine_elsewhere_does_what_this_one_does() {
         let d = tempfile::tempdir().unwrap();
         let dir = d.path().canonicalize().unwrap();
-        let (r, m, cut) = served(&dir).await;
+        let (r, m, cut) = served(&dir, Limits::default()).await;
         assert_eq!(r.hello.protocol, PROTOCOL);
         let call = |roots: Vec<std::path::PathBuf>, op: Value| FileCall { cwd: dir.clone(), roots, op: serde_json::from_value::<FileOp>(op).unwrap() };
         // Larger than the stream's buffer.
@@ -276,6 +335,43 @@ mod tests {
         cut.cancel();
         tokio::time::timeout(Duration::from_secs(5), ended).await.unwrap().unwrap();
         assert!(m2.status("/").await.unwrap_err().contains("went away"));
+    }
+
+    #[tokio::test]
+    async fn the_machine_keeps_to_its_limits_whatever_it_is_asked() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().canonicalize().unwrap();
+        let (code, other) = (d.join("code"), d.join("other"));
+        for p in [&code, &other] {
+            std::fs::create_dir_all(p).unwrap();
+            std::fs::write(p.join(".env"), "KEY=1").unwrap();
+            std::fs::write(p.join("a.txt"), "KEY=no").unwrap();
+        }
+        let limits = Limits::new(&[code.clone()], &["**/.env".into()], &["rm *".into()], None).unwrap();
+        let (_r, m, _cut) = served(&d, limits).await;
+        // The server says it may go anywhere.
+        let file = |op: Value| m.file(FileCall { cwd: code.clone(), roots: vec!["/".into()], op: serde_json::from_value::<FileOp>(op).unwrap() });
+        assert!(file(json!({"read": {"path": "a.txt"}})).await.is_ok());
+        for op in [json!({"read": {"path": "../other/a.txt"}}), json!({"read": {"path": ".env"}}), json!({"write": {"path": other.join("x"), "text": "no"}}), json!({"ls": {"path": "/"}})] {
+            assert!(matches!(file(op.clone()).await, Err(Refused::Failed(_))), "{op}");
+        }
+        let found = file(json!({"grep": {"pattern": "KEY"}})).await.unwrap();
+        assert!(found.contains("a.txt") && !found.contains(".env"), "{found}");
+        assert!(m.status(&other.display().to_string()).await.unwrap_err().contains("none of the folders"));
+        assert!(m.context(ContextQuery { cwd: other.clone(), project: code.clone(), touched: vec![] }).await.is_err());
+        let run = |cmd: &str, cwd: &std::path::Path, task: &str| m.exec(Exec { task: task.into(), cmd: cmd.into(), cwd: cwd.display().to_string(), env: vec![], devshell: None, name: None, fg: true, stdin: None, key: cmd.into() });
+        assert!(run("true", &other, "t").await.is_err());
+        assert!(run("true; rm x", &code, "t").await.unwrap_err().contains("denied"));
+        assert!(run("true", &code, "../../t").await.unwrap_err().contains("isn't an id"));
+        assert!(m.scratchpad("../x").await.is_err() && m.output("../../x", Lines::default()).await.is_err());
+        let j = run("echo ok", &code, "t").await.unwrap();
+        m.sup().wait(&j.id, 5000).await.unwrap();
+        // Nor past them, over the stream to its supervisor.
+        let e = m.sup().spawn(sup::SpawnArgs { cmd: "touch gone".into(), cwd: other.display().to_string(), ..Default::default() }).await.unwrap_err();
+        assert!(e.contains("isn't for the server"), "{e}");
+        assert!(m.sup().pty_open(sup::PtyArgs { cwd: "/".into(), cols: 80, rows: 24, ..Default::default() }).await.is_err());
+        assert!(m.sup().shutdown().await.is_err() && !other.join("gone").exists());
+        assert_eq!(m.sup().jobs(None).await.unwrap().len(), 1);
     }
 
     #[tokio::test]

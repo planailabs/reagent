@@ -248,6 +248,19 @@ pub enum GitOp {
     Remove(Remove),
 }
 
+impl GitOp {
+    /// The folders it works in.
+    pub fn places(&self) -> Vec<&Path> {
+        match self {
+            GitOp::Branch { project } | GitOp::Worktrees { project, .. } => vec![project],
+            GitOp::Add(a) => vec![&a.project, &a.path],
+            GitOp::State { dir, .. } | GitOp::Status { dir } | GitOp::Diff { dir, .. } | GitOp::Log { dir, .. } => vec![dir],
+            GitOp::Merge(m) => vec![&m.project, &m.dir],
+            GitOp::Remove(r) => vec![&r.project, &r.dir],
+        }
+    }
+}
+
 /// A worktree to make.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Add {

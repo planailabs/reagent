@@ -2,12 +2,13 @@
 //! commands and terminals tasks run there.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use reagent_supervisor::{self as sup, JobMeta, PtyArgs, PtyMeta, SpawnArgs};
 use serde::{Deserialize, Serialize};
 
 use crate::devshell::DevShell;
+use crate::limits::Limits;
 
 pub struct Host {
     /// Where the supervisor keeps jobs' output.
@@ -15,6 +16,10 @@ pub struct Host {
     /// Tasks' scratchpads: a folder per task, never removed by reagent.
     pub scratch: PathBuf,
     pub sup: Arc<sup::Client>,
+    /// The PATH commands get (none: this process's).
+    pub path: Option<String>,
+    /// What the server may do here, when this is another machine than its own.
+    limits: RwLock<Arc<Limits>>,
 }
 
 /// A task's command. What only the machine knows (its PATH, the task's
@@ -59,6 +64,18 @@ pub struct Lines {
 }
 
 impl Host {
+    pub fn new(data: &Path, scratch: &Path, sup: Arc<sup::Client>) -> Host {
+        Host { data: data.into(), scratch: scratch.into(), sup, path: None, limits: Default::default() }
+    }
+
+    pub fn limits(&self) -> Arc<Limits> {
+        self.limits.read().unwrap().clone()
+    }
+
+    pub fn set_limits(&self, l: Limits) {
+        *self.limits.write().unwrap() = Arc::new(l);
+    }
+
     /// A task's scratchpad, made if it isn't there (the OS may have cleaned its temp folder).
     pub fn scratchpad(&self, task: &str) -> PathBuf {
         let d = self.scratch.join(task);
@@ -77,7 +94,7 @@ impl Host {
     fn env(&self, mut env: Vec<(String, String)>, task: &str) -> Vec<(String, String)> {
         // This process's PATH as it is now: the supervisor may be older (it
         // outlives restarts) and its own PATH stale.
-        if let Ok(path) = std::env::var("PATH") {
+        if let Some(path) = self.path.clone().or_else(|| std::env::var("PATH").ok()) {
             env.push(("PATH".into(), path));
         }
         // Temp files land there too (in a flake project nix develop makes a folder of its own inside it).
@@ -119,7 +136,7 @@ mod tests {
         let socket = d.path().join("supervisor.sock");
         let sk = socket.clone();
         let serving = tokio::spawn(async move { server.serve(&sk).await });
-        let h = Host { data: d.path().into(), scratch: d.path().join("scratch"), sup: sup::Client::new(&socket) };
+        let h = Host::new(d.path(), &d.path().join("scratch"), sup::Client::new(&socket));
         for _ in 0..100 {
             if h.sup.ping().await.is_ok() {
                 break;

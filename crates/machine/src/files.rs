@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::Edit;
+use crate::limits::Limits;
 
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Read {
@@ -104,15 +105,16 @@ pub enum Refused {
     Failed(String),
 }
 
-/// Does it, here.
-pub fn run(c: &FileCall) -> Result<String, Refused> {
+/// Does it, here, as far as this machine lets it.
+pub fn run(c: &FileCall, limits: &Limits) -> Result<String, Refused> {
     let path = locate(&c.cwd, &c.roots, c.op.path()).map_err(Refused::Outside)?;
+    limits.path(&path).map_err(Refused::Failed)?;
     match &c.op {
         FileOp::Read(a) => read(&path, a),
         FileOp::Write(a) => write(&path, a),
         FileOp::Edit(a) => edit(&path, a),
-        FileOp::Grep(a) => grep(&path, a),
-        FileOp::Glob(a) => glob(&path, a),
+        FileOp::Grep(a) => grep(&path, a, limits),
+        FileOp::Glob(a) => glob(&path, a, limits),
         FileOp::Ls(_) => ls(&path),
         FileOp::Locate(_) => Ok(path.display().to_string()),
     }
@@ -127,7 +129,7 @@ fn locate(cwd: &Path, roots: &[PathBuf], path: &str) -> Result<PathBuf, PathBuf>
 }
 
 /// `p` without `.` and `..` (lexically).
-pub fn normalize(p: &Path) -> PathBuf {
+pub(crate) fn normalize(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -142,7 +144,7 @@ pub fn normalize(p: &Path) -> PathBuf {
 }
 
 /// Resolves symlinks of the part that exists (so a link can't lead out).
-fn real(p: &Path) -> PathBuf {
+pub(crate) fn real(p: &Path) -> PathBuf {
     let mut existing = p.to_path_buf();
     let mut rest = vec![];
     while !existing.exists() {
@@ -172,8 +174,8 @@ fn text_of(bytes: &[u8], path: &std::path::Path) -> Result<String, String> {
 }
 
 /// Files under `root` (respecting .gitignore), as paths relative to it.
-fn walk(root: &std::path::Path) -> impl Iterator<Item = ignore::DirEntry> {
-    ignore::WalkBuilder::new(root).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+fn walk(root: &std::path::Path, limits: &Limits) -> impl Iterator<Item = ignore::DirEntry> {
+    ignore::WalkBuilder::new(root).hidden(false).filter_entry(|e| e.file_name() != ".git").build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).filter(move |e| !limits.denied(e.path()))
 }
 
 fn read(path: &Path, a: &Read) -> Result<String, String> {
@@ -220,7 +222,7 @@ fn edit(path: &Path, a: &EditArgs) -> Result<String, String> {
     Ok(format!("changed {} ({} lines now)", a.path, new.lines().count()))
 }
 
-fn grep(root: &Path, a: &Grep) -> Result<String, String> {
+fn grep(root: &Path, a: &Grep, limits: &Limits) -> Result<String, String> {
     let caseless = !a.pattern.chars().any(|c| c.is_uppercase());
     let re = regex::RegexBuilder::new(&a.pattern).case_insensitive(caseless).size_limit(1 << 22).build().map_err(|e| format!("bad pattern: {e}"))?;
     let glob = a.glob.as_deref().map(|g| globset::GlobBuilder::new(g).literal_separator(false).build().map(|g| g.compile_matcher())).transpose().map_err(|e| e.to_string())?;
@@ -228,7 +230,7 @@ fn grep(root: &Path, a: &Grep) -> Result<String, String> {
     let (page, per) = (a.page.unwrap_or(1).max(1), 100);
     let mut hits = vec![];
     let base = if root.is_file() { root.parent().unwrap_or(root).to_path_buf() } else { root.to_path_buf() };
-    let files: Box<dyn Iterator<Item = std::path::PathBuf>> = if root.is_file() { Box::new(std::iter::once(root.to_path_buf())) } else { Box::new(walk(root).map(|e| e.into_path())) };
+    let files: Box<dyn Iterator<Item = std::path::PathBuf>> = if root.is_file() { Box::new(std::iter::once(root.to_path_buf())) } else { Box::new(walk(root, limits).map(|e| e.into_path())) };
     for f in files {
         let rel = f.strip_prefix(&base).unwrap_or(&f).display().to_string();
         if glob.as_ref().is_some_and(|g| !g.is_match(&rel) && !g.is_match(f.file_name().unwrap_or_default())) {
@@ -263,9 +265,9 @@ fn grep(root: &Path, a: &Grep) -> Result<String, String> {
     Ok(out)
 }
 
-fn glob(root: &Path, a: &GlobArgs) -> Result<String, String> {
+fn glob(root: &Path, a: &GlobArgs, limits: &Limits) -> Result<String, String> {
     let g = globset::GlobBuilder::new(&a.pattern).literal_separator(true).build().map_err(|e| e.to_string())?.compile_matcher();
-    let mut found: Vec<String> = walk(root).filter_map(|e| e.path().strip_prefix(root).ok().map(|r| r.display().to_string())).filter(|r| g.is_match(r)).collect();
+    let mut found: Vec<String> = walk(root, limits).filter_map(|e| e.path().strip_prefix(root).ok().map(|r| r.display().to_string())).filter(|r| g.is_match(r)).collect();
     found.sort();
     let total = found.len();
     found.truncate(500);
@@ -300,7 +302,7 @@ mod tests {
 
     fn call(d: &Path, op: serde_json::Value) -> Result<String, Refused> {
         // As another machine would get it: through JSON.
-        run(&FileCall { cwd: d.into(), roots: vec![d.into()], op: serde_json::from_value(op).unwrap() })
+        run(&FileCall { cwd: d.into(), roots: vec![d.into()], op: serde_json::from_value(op).unwrap() }, &Limits::default())
     }
 
     #[test]
@@ -330,7 +332,7 @@ mod tests {
         let Err(Refused::Outside(real)) = call(&d, serde_json::json!({"write": {"path": "link/x.txt", "text": "yes"}})) else { panic!() };
         assert_eq!(real, out.join("x.txt"));
         let op = serde_json::from_value(serde_json::json!({"write": {"path": "link/x.txt", "text": "yes"}})).unwrap();
-        run(&FileCall { cwd: d, roots: vec![real.clone()], op }).unwrap();
+        run(&FileCall { cwd: d, roots: vec![real.clone()], op }, &Limits::default()).unwrap();
         assert_eq!(std::fs::read_to_string(real).unwrap(), "yes");
     }
 }

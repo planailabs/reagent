@@ -199,7 +199,7 @@ impl App {
     pub fn new(paths: Paths, config: Config, store: Store, sup: Arc<sup::Client>) -> Arc<App> {
         let (queued_tx, queued_rx) = tokio::sync::mpsc::unbounded_channel();
         let notifier = crate::notify::Notifier::new(config.notify.clone());
-        let here = Machine::Here(Arc::new(Host { data: paths.data.clone(), scratch: paths.scratch.clone(), sup: sup.clone() }));
+        let here = Machine::Here(Arc::new(Host::new(&paths.data, &paths.scratch, sup.clone())));
         Arc::new(App {
             here,
             machines: Default::default(),

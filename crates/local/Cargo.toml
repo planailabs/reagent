@@ -4,9 +4,30 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "reagent_local"
+
+[[bin]]
+name = "reagent-local"
+path = "src/main.rs"
+
 [dependencies]
 reagent-machine.workspace = true
+reagent-supervisor.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+directories.workspace = true
 futures.workspace = true
+globset.workspace = true
+hcl-rs.workspace = true
+rpassword.workspace = true
 rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
