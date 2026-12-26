@@ -368,7 +368,7 @@ File tools and working directories stay in the registered folders and `reagent-l
 
 **Terminal interface (later).** `reagent-local` in a folder: the project of that checkout (or an offer to register one), its tasks, a new one, its transcript live, messages, approvals and questions. A client of the web API, not of the runner. It starts tasks in the live checkout, not a worktree, as one expects of a local agent. It acts as the person, so it needs a login of its own: a device token, revocable, accepted by the web API and its live streams.
 
-**Platforms.** Linux x86-64 and arm64 as static musl binaries. macOS as a native build, after.
+**Platforms.** Linux x86-64 and arm64 as static musl binaries, macOS arm64 (built on Linux; not yet run on a Mac).
 
 ### Order of work
 
@@ -401,7 +401,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 *Shipping*
 
 14. (done) Static x86-64 and arm64 builds, `install`, `update`. The runner is complete here.
-15. macOS build.
+15. (done, not yet run on a Mac) macOS build.
 
 *The terminal interface*: device tokens, then the interface; planned in detail once the runner has been used.
 
@@ -473,7 +473,7 @@ notify {
 
 ## Building
 
-`cargo build --release -p reagent --target $REAGENT_MUSL_TARGET` in the dev shell gives one static (musl, static-pie) binary with the web UI in it (build `webui` first); the dev shell carries the musl target and a static C toolchain for SQLite and the TLS crypto. subnet is used without its default features (no tool router: fastembed's ONNX runtime has no static musl build; no hub web UI). `deploy/build.sh` builds the release: first reagent-local for x86-64 and arm64 Linux (`nix develop .#release`: cargo-zigbuild, zig as the C compiler and linker; static too), into `dist/local/`, then reagent with the web UI and those embedded (without them it offers no download). A macOS reagent-local is built on a Mac; put into `dist/local/` before, or into the server's `<data>/local/` (looked at first), it's offered like the others. `deploy/push.sh` builds and copies just the reagent binary.
+`cargo build --release -p reagent --target $REAGENT_MUSL_TARGET` in the dev shell gives one static (musl, static-pie) binary with the web UI in it (build `webui` first); the dev shell carries the musl target and a static C toolchain for SQLite and the TLS crypto. subnet is used without its default features (no tool router: fastembed's ONNX runtime has no static musl build; no hub web UI). `deploy/build.sh` builds the release: first reagent-local for x86-64 and arm64 Linux (static) and arm64 macOS (`nix develop .#release`: cargo-zigbuild, zig as the C compiler and linker), into `dist/local/`, then reagent with the web UI and those embedded (without them it offers no download). Any other (an Intel Mac's, built there) is put into the server's `<data>/local/` (looked at first) and offered like these. On macOS it trusts the public certificate authorities it's built with, not the system's (reading those takes Apple's frameworks): a reagent behind a private one isn't reached from a Mac. `deploy/push.sh` builds and copies just the reagent binary.
 
 ## Code layout
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# The release: reagent-local for every Linux target (static), then reagent (a
+# The release: reagent-local for Linux (static) and Macs (arm64), then reagent (a
 # static musl binary) with the web UI and those in it. Where it is: the last line.
-# A macOS reagent-local is built on a Mac (cargo build --release -p reagent-local)
-# and put into dist/local/reagent-local-aarch64-macos before this, or into the
-# server's <data>/local/ after.
+# Others (an Intel Mac's: cargo build --release -p reagent-local there) go into the
+# server's <data>/local/ as reagent-local-<arch>-<linux|macos>.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_INCREMENTAL=0
@@ -13,7 +12,7 @@ nix develop .#release -c sh -c '
   set -e
   for t in $REAGENT_LOCAL_TARGETS; do set -- "$@" --target "$t"; done
   cargo zigbuild --release -q -p reagent-local "$@"
-  for t in $REAGENT_LOCAL_TARGETS; do cp "target/$t/release/reagent-local" "dist/local/reagent-local-${t%%-*}-linux"; done
+  for t in $REAGENT_LOCAL_TARGETS; do cp "target/$t/release/reagent-local" "dist/local/reagent-local-${t%%-*}-$(case "$t" in *darwin) echo macos;; *) echo linux;; esac)"; done
 ' sh >&2
 nix develop -c sh -c '
   set -e

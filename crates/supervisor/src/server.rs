@@ -24,7 +24,7 @@ fn b64() -> base64::engine::GeneralPurpose {
 }
 
 fn now() -> i64 {
-    chrono::Utc::now().timestamp()
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Scrollback the screen keeps (lines).

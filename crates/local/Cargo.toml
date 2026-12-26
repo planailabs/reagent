@@ -27,9 +27,16 @@ serde_json.workspace = true
 sha2.workspace = true
 nix = { workspace = true, features = ["user"] }
 tokio.workspace = true
-tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+# The system's certificate authorities; on macOS a list built in, as reading
+# the system's takes Apple's frameworks, which aren't there to build with on Linux.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
 tempfile.workspace = true
