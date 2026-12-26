@@ -5,6 +5,7 @@
 pub mod api;
 pub mod auth;
 pub mod endpoints;
+pub mod machine;
 pub mod mcp;
 
 use std::collections::HashMap;
@@ -44,8 +45,8 @@ pub fn session_of(headers: &axum::http::HeaderMap) -> Option<String> {
 /// Logged in for everything under /api but login; writes must come from this site.
 async fn guard(State(s): State<S>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    // A notification's button carries its own one-time token.
-    if !path.starts_with("/api/") || path == "/api/login" || path == "/api/session" || path == "/api/action" {
+    // A notification's button carries its own one-time token, a machine its own.
+    if !path.starts_with("/api/") || path == "/api/login" || path == "/api/session" || path == "/api/action" || path.starts_with(machine::PREFIX) {
         return next.run(req).await;
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
@@ -97,6 +98,7 @@ pub fn router(w: Arc<Web>) -> Router {
     let mcp = axum::Router::new().nest_service("/mcp", mcp::service(s.clone(), &eps)).layer(axum::middleware::from_fn_with_state(s.clone(), mcp::auth));
     api::routes(&eps)
         .merge(mcp.with_state(s.clone()))
+        .merge(machine::routes())
         .fallback(ui)
         .layer(axum::middleware::from_fn_with_state(s.clone(), guard))
         .with_state(s)

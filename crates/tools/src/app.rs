@@ -126,6 +126,8 @@ pub struct App {
     pub sup: Arc<sup::Client>,
     /// The machine reagent runs on.
     pub here: Machine,
+    /// The others that are connected.
+    pub machines: crate::machines::Machines,
     hub: OnceLock<Arc<Hub>>,
     /// What the web UI hears: `{kind: "task" | "notification" | …, …}`.
     pub events: broadcast::Sender<Value>,
@@ -200,6 +202,7 @@ impl App {
         let here = Machine::Here(Arc::new(Host { data: paths.data.clone(), scratch: paths.scratch.clone(), sup: sup.clone() }));
         Arc::new(App {
             here,
+            machines: Default::default(),
             paths,
             config,
             store,

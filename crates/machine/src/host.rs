@@ -88,6 +88,10 @@ impl Host {
         env
     }
 
+    pub fn output(&self, job: &str, l: &Lines) -> Result<serde_json::Value, String> {
+        sup::output(&self.data, job, l.from, l.to, l.tail, l.pattern.as_deref())
+    }
+
     pub async fn exec(&self, e: Exec) -> Result<JobMeta, String> {
         let cmd = e.devshell.as_ref().map(|d| d.wrap(Path::new(&e.cwd), &e.cmd)).unwrap_or_else(|| e.cmd.clone());
         // Shown as it was written, not as it's wrapped.

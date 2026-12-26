@@ -1,0 +1,12 @@
+[package]
+name = "reagent-local"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+reagent-machine.workspace = true
+futures.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true

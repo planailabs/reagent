@@ -38,11 +38,11 @@ onMounted(load);
   <div aria-label="machines">
     <p v-if="error" class="err" role="alert">{{ error }}</p>
     <table v-if="machines.length">
-      <tr><th>name</th><th>made</th><th>last connected</th><th></th></tr>
+      <tr><th>name</th><th>made</th><th>connected</th><th></th></tr>
       <tr v-for="m in machines" :key="m.name">
         <td class="hi">{{ m.name }}</td>
         <td class="dim">{{ new Date(m.created * 1000).toLocaleString() }}</td>
-        <td class="dim">{{ m.last_seen ? new Date(m.last_seen * 1000).toLocaleString() : "never" }}</td>
+        <td class="dim">{{ m.connected ? `now (reagent-local ${m.connected.version}, ${m.connected.os} ${m.connected.arch})` : m.last_seen ? new Date(m.last_seen * 1000).toLocaleString() : "never" }}</td>
         <td><button @click="revoke(m.name)">revoke</button></td>
       </tr>
     </table>

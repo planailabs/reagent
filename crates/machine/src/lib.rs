@@ -8,6 +8,7 @@ pub mod edit;
 pub mod files;
 pub mod git;
 pub mod host;
+pub mod remote;
 pub mod rules;
 pub mod skills;
 
@@ -18,6 +19,8 @@ pub use context::{Context, ContextQuery};
 pub use files::{FileCall, FileOp, Refused};
 use git::{Found, GitOp, Merged, WorkState};
 pub use host::{Exec, Host, Lines, Terminal};
+pub use remote::Remote;
+use remote::Ask;
 use reagent_supervisor::{self as sup, JobMeta, PtyMeta};
 
 /// The machine reagent itself runs on, where a machine is named.
@@ -39,6 +42,8 @@ pub fn check_name(name: &str) -> Result<(), String> {
 pub enum Machine {
     /// This process's.
     Here(Arc<Host>),
+    /// One served by its reagent-local.
+    Remote(Arc<Remote>),
 }
 
 impl Machine {
@@ -51,6 +56,7 @@ impl Machine {
     pub fn sup(&self) -> &Arc<sup::Client> {
         match self {
             Machine::Here(h) => &h.sup,
+            Machine::Remote(r) => r.sup(),
         }
     }
 
@@ -58,19 +64,22 @@ impl Machine {
     pub async fn exec(&self, e: Exec) -> Result<JobMeta, String> {
         match self {
             Machine::Here(h) => h.exec(e).await,
+            Machine::Remote(r) => r.ask(Ask::Exec(e)).await,
         }
     }
 
     pub async fn terminal(&self, t: Terminal) -> Result<PtyMeta, String> {
         match self {
             Machine::Here(h) => h.terminal(t).await,
+            Machine::Remote(r) => r.ask(Ask::Terminal(t)).await,
         }
     }
 
     /// Some lines of a job's output, numbered (`reagent_supervisor::output`).
     pub async fn output(&self, job: &str, l: Lines) -> Result<serde_json::Value, String> {
         match self {
-            Machine::Here(h) => sup::output(&h.data, job, l.from, l.to, l.tail, l.pattern.as_deref()),
+            Machine::Here(h) => h.output(job, &l),
+            Machine::Remote(r) => r.ask(Ask::Output { job: job.into(), lines: l }).await,
         }
     }
 
@@ -78,6 +87,7 @@ impl Machine {
     pub async fn tail(&self, job: &str, n: usize) -> String {
         match self {
             Machine::Here(h) => sup::tail(&h.data, job, n),
+            Machine::Remote(r) => r.ask(Ask::Tail { job: job.into(), n }).await.unwrap_or_else(|e| format!("({e})")),
         }
     }
 
@@ -85,6 +95,7 @@ impl Machine {
     pub async fn scratchpad(&self, task: &str) -> Result<PathBuf, String> {
         match self {
             Machine::Here(h) => Ok(h.scratchpad(task)),
+            Machine::Remote(r) => r.ask(Ask::Scratchpad(task.into())).await,
         }
     }
 
@@ -92,6 +103,7 @@ impl Machine {
         match self {
             // Disk work: off the async threads.
             Machine::Here(_) => tokio::task::spawn_blocking(move || files::run(&call)).await.map_err(|e| Refused::Failed(e.to_string()))?,
+            Machine::Remote(r) => r.ask::<Result<String, Refused>>(Ask::File(call)).await.map_err(Refused::Failed)?,
         }
     }
 
@@ -99,6 +111,7 @@ impl Machine {
     pub async fn context(&self, q: ContextQuery) -> Result<Context, String> {
         match self {
             Machine::Here(_) => tokio::task::spawn_blocking(move || context::read(&q)).await.map_err(|e| e.to_string()),
+            Machine::Remote(r) => r.ask(Ask::Context(q)).await,
         }
     }
 
@@ -107,12 +120,14 @@ impl Machine {
         let dir = dir.to_path_buf();
         match self {
             Machine::Here(_) => tokio::task::spawn_blocking(move || skills::load(&dir)).await.map_err(|e| e.to_string())?,
+            Machine::Remote(r) => r.ask(Ask::Skill(dir)).await,
         }
     }
 
     async fn git<T: serde::de::DeserializeOwned>(&self, op: GitOp) -> Result<T, String> {
         let v = match self {
             Machine::Here(_) => tokio::task::spawn_blocking(move || git::run(&op)).await.map_err(|e| e.to_string())??,
+            Machine::Remote(r) => return r.ask(Ask::Git(op)).await,
         };
         serde_json::from_value(v).map_err(|e| e.to_string())
     }

@@ -1565,7 +1565,14 @@ async fn revoke_token(State(s): State<S>, Path(name): Path<String>) -> R {
 // --- machines (the person's only) --------------------------------------------
 
 async fn machines(State(s): State<S>) -> R {
-    Ok(Json(json!(db(s.w.app.store.machines().await)?)))
+    let all = db(s.w.app.store.machines().await)?;
+    let row = |m: &reagent_store::MachineRow| {
+        let mut v = json!(m);
+        // None: it isn't connected.
+        v["connected"] = json!(s.w.app.machines.get(&m.name).map(|r| r.hello.clone()));
+        v
+    };
+    Ok(Json(json!(all.iter().map(row).collect::<Vec<_>>())))
 }
 
 /// Another machine: its token, shown once.
@@ -1578,7 +1585,9 @@ async fn add_machine(State(s): State<S>, Json(n): Json<Name>) -> R {
 }
 
 async fn revoke_machine(State(s): State<S>, Path(name): Path<String>) -> R {
-    Ok(Json(json!({"revoked": db(s.w.app.store.revoke_machine(&name).await)?})))
+    let revoked = db(s.w.app.store.revoke_machine(&name).await)?;
+    s.w.app.disconnect_machine(&name);
+    Ok(Json(json!({"revoked": revoked})))
 }
 
 // --- jobs and terminals ---------------------------------------------------
@@ -1624,7 +1633,7 @@ async fn job_output(s: S, _: Who, q: OutQ) -> R {
 
 /// A job's output as it comes (SSE), ending with its end.
 async fn job_stream(State(s): State<S>, Path(id): Path<String>) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, E> {
-    let rx = sup::client::stream(&s.w.app.paths.socket, Some(&id), None).await?;
+    let rx = s.w.app.sup.stream(Some(&id), None).await?;
     let project = job_project(&s, &id).await;
     let app = s.w.app.clone();
     let stream = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |e| {
@@ -1708,7 +1717,7 @@ async fn pty_ws(State(s): State<S>, Path(id): Path<String>, ws: WebSocketUpgrade
 }
 
 async fn pty_session(s: S, id: String, socket: WebSocket) {
-    let Ok(mut rx) = sup::client::stream(&s.w.app.paths.socket, None, Some(&id)).await else { return };
+    let Ok(mut rx) = s.w.app.sup.stream(None, Some(&id)).await else { return };
     let (mut tx, mut inbound) = socket.split();
     let out = tokio::spawn(async move {
         while let Ok(e) = rx.recv().await {

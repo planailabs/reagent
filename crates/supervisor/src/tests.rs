@@ -6,7 +6,6 @@ use crate::server::Supervisor;
 
 struct S {
     dir: tempfile::TempDir,
-    socket: std::path::PathBuf,
     task: tokio::task::JoinHandle<()>,
     client: Arc<Client>,
 }
@@ -23,7 +22,7 @@ async fn start_in(dir: tempfile::TempDir) -> S {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    S { dir, socket, task, client }
+    S { dir, task, client }
 }
 
 async fn start() -> S {
@@ -143,7 +142,7 @@ async fn the_client_reconnects_to_a_new_supervisor() {
 async fn a_terminal_takes_keys_and_shows_its_screen() {
     let s = start().await;
     let p = s.client.pty_open(PtyArgs { cmd: Some("cat".into()), cwd: s.dir.path().display().to_string(), owner: Some("t1".into()), cols: 40, rows: 10, ..Default::default() }).await.unwrap();
-    let mut stream = client::stream(&s.socket, None, Some(&p.id)).await.unwrap();
+    let mut stream = s.client.stream(None, Some(&p.id)).await.unwrap();
     s.client.pty_send(&p.id, &keys("hello there<enter>")).await.unwrap();
     let screen = s.client.pty_screen(&p.id, 300, 0).await.unwrap();
     assert!(screen["screen"].as_str().unwrap().contains("hello there"), "{screen}");

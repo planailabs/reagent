@@ -1,81 +1,138 @@
-//! Talking to the supervisor: one connection for requests (it reconnects
-//! when the supervisor restarted), and separate ones for event streams.
+//! Talking to the supervisor: one connection for requests (made again when
+//! it's lost: the supervisor restarted), and separate ones for event streams.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
 
 use crate::proto::*;
 
+pub trait Duplex: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Duplex for T {}
+/// A two-way byte stream.
+pub type Stream = Box<dyn Duplex>;
+/// How a supervisor is reached.
+pub type Connect = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Stream, String>> + Send>> + Send + Sync>;
+
 type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
-struct Conn {
+/// Requests over a stream of JSON lines: `{"rid": n, …}` answered by
+/// `{"rid": n, "ok": …}` or `{"rid": n, "err": …}`, in any order.
+pub struct Rpc {
     tx: mpsc::UnboundedSender<String>,
     pending: Pending,
-    alive: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<AtomicBool>,
+    ended: Arc<Notify>,
+    next: AtomicU64,
+    gone: &'static str,
 }
+
+impl Rpc {
+    /// `events` gets the `{"event": …}` lines; `gone` is what who still waits is told when the stream ends.
+    pub fn new(s: Stream, events: Option<broadcast::Sender<Event>>, gone: &'static str) -> Rpc {
+        let (r, mut w) = tokio::io::split(s);
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let pending: Pending = Default::default();
+        let alive = Arc::new(AtomicBool::new(true));
+        let ended = Arc::new(Notify::new());
+        tokio::spawn(async move {
+            while let Some(mut l) = rx.recv().await {
+                l.push('\n');
+                if w.write_all(l.as_bytes()).await.is_err() || w.flush().await.is_err() {
+                    break;
+                }
+            }
+            // Nobody asks any more: the other side sees the end.
+            let _ = w.shutdown().await;
+        });
+        let (p, a, e2) = (pending.clone(), alive.clone(), ended.clone());
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(e) = v.get("event") {
+                    if let (Some(tx), Ok(e)) = (&events, serde_json::from_value::<Event>(e.clone())) {
+                        let _ = tx.send(e);
+                    }
+                    continue;
+                }
+                let Some(id) = v["rid"].as_u64() else { continue };
+                if let Some(tx) = p.lock().unwrap().remove(&id) {
+                    let r = match v.get("err") {
+                        Some(e) => Err(e.as_str().unwrap_or("error").to_string()),
+                        None => Ok(v["ok"].clone()),
+                    };
+                    let _ = tx.send(r);
+                }
+            }
+            a.store(false, Ordering::SeqCst);
+            for (_, tx) in p.lock().unwrap().drain() {
+                let _ = tx.send(Err(gone.into()));
+            }
+            e2.notify_waiters();
+        });
+        Rpc { tx, pending, alive, ended, next: AtomicU64::new(1), gone }
+    }
+
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Until the stream ends.
+    pub async fn ended(&self) {
+        let n = self.ended.notified();
+        tokio::pin!(n);
+        n.as_mut().enable();
+        if self.alive() {
+            n.await;
+        }
+    }
+
+    /// Asks (a JSON object).
+    pub async fn call(&self, mut req: Value) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        req["rid"] = json!(id);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id, tx);
+        // It may have ended before this was noted: nobody would answer.
+        if self.tx.send(req.to_string()).is_err() || !self.alive() {
+            self.pending.lock().unwrap().remove(&id);
+            return Err(self.gone.into());
+        }
+        rx.await.map_err(|_| self.gone.to_string())?
+    }
+}
+
+const GONE: &str = "the supervisor went away";
 
 pub struct Client {
-    socket: PathBuf,
-    conn: Mutex<Option<Conn>>,
-    next: AtomicU64,
+    connect: Connect,
+    conn: Mutex<Option<Arc<Rpc>>>,
     /// Every job's end (`Event::Exit`), from the request connection.
     exits: broadcast::Sender<Event>,
-}
-
-async fn open(socket: &Path, events: Option<broadcast::Sender<Event>>) -> std::io::Result<Conn> {
-    let s = UnixStream::connect(socket).await?;
-    let (r, mut w) = s.into_split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let pending: Pending = Default::default();
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    tokio::spawn(async move {
-        while let Some(mut l) = rx.recv().await {
-            l.push('\n');
-            if w.write_all(l.as_bytes()).await.is_err() {
-                break;
-            }
-        }
-    });
-    let (p, a) = (pending.clone(), alive.clone());
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(r).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            if let Some(e) = v.get("event") {
-                if let (Some(tx), Ok(e)) = (&events, serde_json::from_value::<Event>(e.clone())) {
-                    let _ = tx.send(e);
-                }
-                continue;
-            }
-            let Some(id) = v["rid"].as_u64() else { continue };
-            if let Some(tx) = p.lock().unwrap().remove(&id) {
-                let r = match v.get("err") {
-                    Some(e) => Err(e.as_str().unwrap_or("error").to_string()),
-                    None => Ok(v["ok"].clone()),
-                };
-                let _ = tx.send(r);
-            }
-        }
-        a.store(false, Ordering::SeqCst);
-        // Whoever still waits learns the supervisor went away.
-        for (_, tx) in p.lock().unwrap().drain() {
-            let _ = tx.send(Err("the supervisor went away".into()));
-        }
-    });
-    Ok(Conn { tx, pending, alive })
 }
 
 impl Client {
     /// A client for the supervisor on `socket` (connects on first use).
     pub fn new(socket: &Path) -> Arc<Self> {
-        Arc::new(Client { socket: socket.into(), conn: Mutex::new(None), next: AtomicU64::new(1), exits: broadcast::channel(1024).0 })
+        let socket = PathBuf::from(socket);
+        Self::over(Arc::new(move || {
+            let socket = socket.clone();
+            Box::pin(async move { UnixStream::connect(&socket).await.map(|s| Box::new(s) as Stream).map_err(|e| e.to_string()) })
+        }))
+    }
+
+    /// A client for a supervisor reached some other way.
+    pub fn over(connect: Connect) -> Arc<Self> {
+        Arc::new(Client { connect, conn: Mutex::new(None), exits: broadcast::channel(1024).0 })
     }
 
     /// Every job's end, as the supervisor reports it.
@@ -83,27 +140,40 @@ impl Client {
         self.exits.subscribe()
     }
 
+    async fn open(&self, events: broadcast::Sender<Event>) -> Result<Rpc, String> {
+        (self.connect)().await.map(|s| Rpc::new(s, Some(events), GONE)).map_err(|e| format!("the supervisor can't be reached: {e}"))
+    }
+
     pub async fn call(&self, req: Request) -> Result<Value, String> {
-        let mut req = serde_json::to_value(&req).unwrap();
-        let id = self.next.fetch_add(1, Ordering::SeqCst);
-        req["rid"] = json!(id);
-        let rx = {
+        let rpc = {
             let mut c = self.conn.lock().await;
-            if c.as_ref().is_none_or(|c| !c.alive.load(Ordering::SeqCst)) {
-                let conn = open(&self.socket, Some(self.exits.clone())).await.map_err(|e| format!("the supervisor can't be reached: {e}"))?;
-                // This connection hears every job's end.
-                let mut sub = serde_json::to_value(Request::Subscribe { job: None, pty: None, exits: true }).unwrap();
-                sub["rid"] = json!(0);
-                let _ = conn.tx.send(sub.to_string());
-                *c = Some(conn);
+            match c.as_ref().filter(|c| c.alive()) {
+                Some(c) => c.clone(),
+                None => {
+                    let rpc = Arc::new(self.open(self.exits.clone()).await?);
+                    // This connection hears every job's end.
+                    rpc.call(serde_json::to_value(Request::Subscribe { job: None, pty: None, exits: true }).unwrap()).await?;
+                    *c = Some(rpc.clone());
+                    rpc
+                }
             }
-            let c = c.as_ref().unwrap();
-            let (tx, rx) = oneshot::channel();
-            c.pending.lock().unwrap().insert(id, tx);
-            c.tx.send(req.to_string()).map_err(|_| "the supervisor went away".to_string())?;
-            rx
         };
-        rx.await.map_err(|_| "the supervisor went away".to_string())?
+        rpc.call(serde_json::to_value(&req).unwrap()).await
+    }
+
+    /// A stream of a job's output or a terminal's bytes, on its own connection
+    /// (dropped: unsubscribed).
+    pub async fn stream(&self, job: Option<&str>, pty: Option<&str>) -> Result<broadcast::Receiver<Event>, String> {
+        let (tx, rx) = broadcast::channel(4096);
+        let rpc = self.open(tx.clone()).await?;
+        rpc.call(serde_json::to_value(Request::Subscribe { job: job.map(Into::into), pty: pty.map(Into::into), exits: false }).unwrap()).await?;
+        // The connection lives while someone listens; its end ends the stream.
+        tokio::spawn(async move {
+            while tx.receiver_count() > 0 && rpc.alive() {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            }
+        });
+        Ok(rx)
     }
 
     async fn typed<T: serde::de::DeserializeOwned>(&self, req: Request) -> Result<T, String> {
@@ -175,22 +245,4 @@ impl Client {
     pub async fn shutdown(&self) -> Result<(), String> {
         self.call(Request::Shutdown).await.map(|_| ())
     }
-}
-
-/// A stream of a job's output or a terminal's bytes, on its own connection
-/// (dropped: unsubscribed).
-pub async fn stream(socket: &Path, job: Option<&str>, pty: Option<&str>) -> Result<broadcast::Receiver<Event>, String> {
-    let (tx, rx) = broadcast::channel(4096);
-    let c = open(socket, Some(tx.clone())).await.map_err(|e| format!("the supervisor can't be reached: {e}"))?;
-    let mut sub = serde_json::to_value(Request::Subscribe { job: job.map(Into::into), pty: pty.map(Into::into), exits: false }).unwrap();
-    sub["rid"] = json!(1);
-    c.tx.send(sub.to_string()).map_err(|_| "the supervisor went away".to_string())?;
-    // The connection lives while someone listens.
-    tokio::spawn(async move {
-        let _keep = c;
-        while tx.receiver_count() > 0 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-    });
-    Ok(rx)
 }

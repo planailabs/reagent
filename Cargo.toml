@@ -7,6 +7,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+reagent-local = { path = "crates/local" }
 reagent-machine = { path = "crates/machine" }
 reagent-store = { path = "crates/store" }
 reagent-supervisor = { path = "crates/supervisor" }
@@ -45,6 +46,7 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "cookies", "stream"] }
 rmcp = { version = "3", features = ["client", "server", "macros", "transport-streamable-http-client-reqwest", "transport-streamable-http-server", "auth"] }
 rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -55,6 +57,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

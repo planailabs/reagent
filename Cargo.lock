@@ -4888,6 +4888,7 @@ dependencies = [
  "dotenvy",
  "futures",
  "hmac 0.12.1",
+ "reagent-local",
  "reagent-machine",
  "reagent-store",
  "reagent-supervisor",
@@ -4911,6 +4912,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "reagent-local"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "reagent-machine",
+ "rustls",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+]
+
+[[package]]
 name = "reagent-machine"
 version = "0.1.0"
 dependencies = [
@@ -4924,6 +4936,7 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -5030,6 +5043,7 @@ dependencies = [
  "subnet-core",
  "tokio",
  "tokio-stream",
+ "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -6708,6 +6722,7 @@ dependencies = [
  "futures-util",
  "log",
  "rustls",
+ "rustls-native-certs",
  "rustls-pki-types",
  "tokio",
  "tokio-rustls",

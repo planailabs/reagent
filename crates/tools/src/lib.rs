@@ -15,6 +15,7 @@ pub mod devshell;
 pub mod gitsync;
 pub mod hooks;
 pub mod locks;
+pub mod machines;
 pub mod mcp;
 pub mod notify;
 pub mod oauth;

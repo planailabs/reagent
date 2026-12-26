@@ -381,7 +381,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 *The runner*
 
 5. (done) `machines` (migration), tokens, `reagent machine add|list|revoke`, the settings page's list.
-6. `/api/machine/connect`, `Machine::Remote`, `dial`; tested with both ends in one process.
+6. (done) `/api/machine/connect`, `Machine::Remote`, `dial`; tested with both ends in one process.
 7. `crates/local`: `login`, `add`, `remove`, `list`, `status`, `serve`, the config and its limits.
 
 *Tasks on machines*
@@ -477,7 +477,8 @@ notify {
 
 ```
 crates/reagent      the binary: up, stop, the CLI; tests (end to end, web, MCP API, notifications, restart, triggers)
-crates/machine      what a task does to its checkout (files, git, what a checkout says to a task, its commands and terminals), as plain operations another machine could be asked
+crates/machine      what a task does to its checkout (files, git, what a checkout says to a task, its commands and terminals), as plain operations, done here or asked of another machine
+crates/local        reagent-local: the connection from another machine (so far a library)
 crates/supervisor   the process/PTY daemon, its client and protocol
 crates/tools        system-skills/ (reagent's docs, embedded); the App (tasks on subnet), the MCP servers, hooks, policy, memory, skills, git, git sync, cron, the sweeper, triggers, notifications, config, the cluster file
 crates/store        reagent.db (sqlx, SQLite, migrations)
