@@ -10,9 +10,11 @@ mkdir -p dist/local
 # shellcheck disable=SC2016
 nix develop .#release -c sh -c '
   set -e
-  for t in $REAGENT_LOCAL_TARGETS; do set -- "$@" --target "$t"; done
-  cargo zigbuild --release -q -p reagent-local "$@"
-  for t in $REAGENT_LOCAL_TARGETS; do cp "target/$t/release/reagent-local" "dist/local/reagent-local-${t%%-*}-$(case "$t" in *darwin) echo macos;; *) echo linux;; esac)"; done
+  # One at a time: together, cargo gives each the features of all (and a Mac the frameworks it is built without).
+  for t in $REAGENT_LOCAL_TARGETS; do
+    cargo zigbuild --release -q -p reagent-local --target "$t"
+    cp "target/$t/release/reagent-local" "dist/local/reagent-local-${t%%-*}-$(case "$t" in *darwin) echo macos;; *) echo linux;; esac)"
+  done
 ' sh >&2
 nix develop -c sh -c '
   set -e
