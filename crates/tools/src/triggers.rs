@@ -235,6 +235,10 @@ pub fn repo_dir(p: &Project, name: &str) -> PathBuf {
 
 /// The triggers in a project's folder, and what couldn't be read.
 pub fn read_repo(p: &Project) -> (Vec<Trigger>, Vec<String>) {
+    // No checkout here: nothing to read.
+    if p.path.is_empty() {
+        return (vec![], vec![]);
+    }
     let (mut found, mut errors, mut names) = (vec![], vec![], HashSet::new());
     for d in DIRS {
         let Ok(entries) = std::fs::read_dir(Path::new(&p.path).join(d)) else { continue };
@@ -286,6 +290,9 @@ pub fn remove_repo(p: &Project, t: &Trigger) -> Result<(), String> {
 /// Adds or changes a trigger (by the person when `by_person`: the script
 /// they wrote is allowed). A repo trigger's files are written.
 pub async fn save(store: &Store, p: &Project, mut t: Trigger, by_person: bool) -> Result<Trigger, String> {
+    if p.path.is_empty() {
+        return Err(format!("{} has no folder on the server, where this runs", p.slug));
+    }
     t.project = p.slug.clone();
     check(&t)?;
     let old = store.trigger(&p.slug, &t.name).await.map_err(|e| e.to_string())?;

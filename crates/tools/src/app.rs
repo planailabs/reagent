@@ -428,11 +428,17 @@ impl App {
         if p.slug.is_empty() || !p.slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
             return Err(format!("{:?}: a project's id is lowercase letters, digits and -", p.slug));
         }
-        let path = std::fs::canonicalize(&p.path).map_err(|e| format!("{}: {e}", p.path))?;
-        if !path.is_dir() {
-            return Err(format!("{} isn't a folder", path.display()));
+        // As it is on the server; its other checkouts have calls of their own.
+        p.machine = reagent_store::SERVER.into();
+        if p.path.is_empty() {
+            self.may_leave_server(&p).await?;
+        } else {
+            let path = std::fs::canonicalize(&p.path).map_err(|e| format!("{}: {e}", p.path))?;
+            if !path.is_dir() {
+                return Err(format!("{} isn't a folder", path.display()));
+            }
+            p.path = path.display().to_string();
         }
-        p.path = path.display().to_string();
         for (field, v, ok) in [("devshell", &p.devshell, &["off", "auto", "on"][..]), ("memory", &p.memory, &["central", "repo"]), ("worktrees", &p.worktrees, &["central", "repo"]), ("merge", &p.merge, &["review", "approve", "auto"]), ("default_action", &p.default_action, &["allow", "ask", "deny"]), ("worktree_sharing", &p.worktree_sharing, &["shared", "exclusive"])] {
             if !ok.contains(&v.as_str()) {
                 return Err(format!("{field}: one of {}", ok.join(", ")));
@@ -467,6 +473,23 @@ impl App {
         }
         self.emit(json!({"kind": "project", "project": p}));
         Ok(p)
+    }
+
+    /// Whether a project can do without a checkout on the server: what only works there isn't used.
+    async fn may_leave_server(&self, p: &Project) -> Result<(), String> {
+        let e = |e: sqlx::Error| e.to_string();
+        let needs = if p.memory == "repo" {
+            "its memory is in the repo"
+        } else if !self.store.triggers(Some(&p.slug)).await.map_err(e)?.is_empty() {
+            "it has triggers"
+        } else if !self.store.services(Some(&p.slug)).await.map_err(e)?.is_empty() {
+            "it has services"
+        } else if self.store.git_syncs(Some(&p.slug)).await.map_err(e)?.iter().any(|s| s.enabled) {
+            "it has git sync on"
+        } else {
+            return Ok(());
+        };
+        Err(format!("{} needs a folder on the server: {needs}", p.slug))
     }
 
     pub async fn project(&self, slug: &str) -> Result<Project, String> {

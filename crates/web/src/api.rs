@@ -650,6 +650,8 @@ async fn put_project(s: S, _: Who, b: PutProject) -> R {
     let base = serde_json::to_value(Project::new(&slug, &slug, "")).unwrap();
     let mut merged = match db(s.w.app.store.project(&slug).await)? {
         Some(old) => serde_json::to_value(old).unwrap(),
+        // Without a folder on the server only when that's said (path: "").
+        None if !b.fields.contains_key("path") => return Err(E(StatusCode::BAD_REQUEST, "a new project needs its path (empty: none on the server)".into())),
         None => base,
     };
     for (k, v) in b.fields {

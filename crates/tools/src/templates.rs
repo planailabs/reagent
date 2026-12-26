@@ -180,7 +180,8 @@ pub fn global_places(data: &Path) -> Vec<(PathBuf, String)> {
 /// too (picking it moves to that project).
 pub async fn discover(store: &Store, data: &Path, project: Option<&Project>) -> Vec<Template> {
     let mut found = vec![];
-    if let Some(p) = project {
+    // (Read on the server.)
+    if let Some(p) = project.filter(|p| !p.path.is_empty()) {
         for d in DIRS {
             let root = Path::new(&p.path).join(d);
             walk(&root, &root, "project", &mut found);

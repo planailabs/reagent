@@ -32,7 +32,12 @@ pub struct Budget {
 pub struct Project {
     pub slug: String,
     pub name: String,
+    /// Its checkout's folder on `machine` (empty: it has none there).
+    #[serde(default)]
     pub path: String,
+    /// The machine this is about: `server` (the one reagent runs on), or another's name.
+    #[serde(default = "server")]
+    pub machine: String,
     /// `central` or `repo`.
     pub memory: String,
     pub worktrees: String,
@@ -66,6 +71,27 @@ pub struct Project {
     #[serde(default)]
     pub evaluator: Json<EvaluatorSettings>,
 }
+
+/// The machine reagent runs on.
+pub const SERVER: &str = "server";
+
+fn server() -> String {
+    SERVER.into()
+}
+
+/// A project's checkout on a machine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct Checkout {
+    pub project: String,
+    pub machine: String,
+    pub path: String,
+    /// Whether commands there get the project's secrets (the server's always do).
+    pub secrets: bool,
+    pub created: i64,
+}
+
+/// A project as it is on the machine $1.
+const PROJECTS: &str = "select p.*, coalesce(c.path, '') as path, $1 as machine from projects p left join checkouts c on c.project = p.slug and c.machine = $1";
 
 /// A project's call evaluator settings (none: the defaults).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -149,6 +175,7 @@ impl Project {
             slug: slug.into(),
             name: name.into(),
             path: path.into(),
+            machine: server(),
             memory: "central".into(),
             worktrees: "central".into(),
             merge: "review".into(),
@@ -841,6 +868,35 @@ fn load_key(path: &Path) -> anyhow::Result<[u8; 32]> {
     Ok(key)
 }
 
+/// Before a database is upgraded: a copy next to it (`reagent.db.before-34`, by the first
+/// migration it hasn't had), to go back to with the reagent it was from.
+// ponytail: never removed; the person deletes old ones.
+async fn back_up(pool: &sqlx::SqlitePool, path: &Path, all: &sqlx::migrate::Migrator) -> anyhow::Result<()> {
+    let known: bool = sqlx::query_scalar("select count(*) > 0 from sqlite_master where name = '_sqlx_migrations'").fetch_one(pool).await?;
+    if !known {
+        return Ok(());
+    }
+    let done: i64 = sqlx::query_scalar("select coalesce(max(version), 0) from _sqlx_migrations").fetch_one(pool).await?;
+    let Some(next) = all.iter().map(|m| m.version).filter(|v| *v > done).min() else { return Ok(()) };
+    let copy = path.with_file_name(format!("{}.before-{next}", path.file_name().unwrap_or_default().to_string_lossy()));
+    // From an upgrade that failed: the copy from before it.
+    if copy.exists() {
+        return Ok(());
+    }
+    // Whole or not at all, and its owner's only (it's made with the umask's rights).
+    let new = copy.with_extension(format!("before-{next}.new"));
+    let _ = std::fs::remove_file(&new);
+    let to = new.to_str().ok_or_else(|| anyhow::anyhow!("{} isn't UTF-8", new.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    }
+    sqlx::query("vacuum into $1").bind(to).execute(pool).await.map_err(|e| anyhow::anyhow!("a copy of {} before its upgrade: {e}", path.display()))?;
+    std::fs::rename(&new, &copy)?;
+    Ok(())
+}
+
 type R<T> = Result<T, sqlx::Error>;
 
 /// Takes the write lock up front: a deferred transaction that reads, then writes, fails with
@@ -857,7 +913,9 @@ impl Store {
         // WAL: readers run alongside the one writer; writers wait on busy_timeout. One connection
         // queued every query behind the slowest and timed out under load.
         let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
-        sqlx::migrate!("./migrations").run(&pool).await?;
+        let migrations = sqlx::migrate!("./migrations");
+        back_up(&pool, path, &migrations).await?;
+        migrations.run(&pool).await?;
         let key = load_key(&path.with_file_name("secret.key"))?;
         Ok(Store { pool, key })
     }
@@ -866,24 +924,55 @@ impl Store {
 
     pub async fn projects(&self) -> R<Vec<Project>> {
         // A project whose id starts with `_` is reagent's own (the sweeper's): never listed.
-        sqlx::query_as(r"select * from projects where slug not like '\_%' escape '\' order by name").fetch_all(&self.pool).await
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(r"{PROJECTS} where p.slug not like '\_%' escape '\' order by p.name"))).bind(SERVER).fetch_all(&self.pool).await
     }
 
     pub async fn project(&self, slug: &str) -> R<Option<Project>> {
-        sqlx::query_as("select * from projects where slug = $1").bind(slug).fetch_optional(&self.pool).await
+        self.project_on(slug, SERVER).await
     }
 
-    /// Adds a project, or changes one (by its slug).
+    /// A project as it is on a machine (`path`: its checkout there).
+    pub async fn project_on(&self, slug: &str, machine: &str) -> R<Option<Project>> {
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{PROJECTS} where p.slug = $2"))).bind(machine).bind(slug).fetch_optional(&self.pool).await
+    }
+
+    /// A project's checkouts, the server's first.
+    pub async fn checkouts(&self, project: &str) -> R<Vec<Checkout>> {
+        sqlx::query_as("select * from checkouts where project = $1 order by machine <> 'server', machine").bind(project).fetch_all(&self.pool).await
+    }
+
+    pub async fn checkout(&self, project: &str, machine: &str) -> R<Option<Checkout>> {
+        sqlx::query_as("select * from checkouts where project = $1 and machine = $2").bind(project).bind(machine).fetch_optional(&self.pool).await
+    }
+
+    /// Adds a checkout, or changes the one the project has on that machine.
+    pub async fn put_checkout(&self, project: &str, machine: &str, path: &str, secrets: bool) -> R<()> {
+        sqlx::query("insert into checkouts (project, machine, path, secrets) values ($1, $2, $3, $4) on conflict (project, machine) do update set path = $3, secrets = $4")
+            .bind(project)
+            .bind(machine)
+            .bind(path)
+            .bind(secrets)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn remove_checkout(&self, project: &str, machine: &str) -> R<bool> {
+        Ok(sqlx::query("delete from checkouts where project = $1 and machine = $2").bind(project).bind(machine).execute(&self.pool).await?.rows_affected() > 0)
+    }
+
+    /// Adds a project, or changes one (by its slug). Its path is its checkout's on the
+    /// server (empty: it has none there); of another machine's, only the settings are kept.
     pub async fn put_project(&self, p: &Project) -> R<()> {
+        let mut tx = self.pool.begin_with(IMMEDIATE).await?;
         sqlx::query(
-            "insert into projects (slug, name, path, memory, worktrees, merge, default_action, profile, budget, env, devshell, devshell_attr, kind, max_tasks, worktree_sharing, locking, evaluator)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-             on conflict (slug) do update set name = $2, path = $3, memory = $4, worktrees = $5, merge = $6,
-               default_action = $7, profile = $8, budget = $9, env = $10, devshell = $11, devshell_attr = $12, kind = $13, max_tasks = $14, worktree_sharing = $15, locking = $16, evaluator = $17",
+            "insert into projects (slug, name, memory, worktrees, merge, default_action, profile, budget, env, devshell, devshell_attr, kind, max_tasks, worktree_sharing, locking, evaluator)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+             on conflict (slug) do update set name = $2, memory = $3, worktrees = $4, merge = $5,
+               default_action = $6, profile = $7, budget = $8, env = $9, devshell = $10, devshell_attr = $11, kind = $12, max_tasks = $13, worktree_sharing = $14, locking = $15, evaluator = $16",
         )
         .bind(&p.slug)
         .bind(&p.name)
-        .bind(&p.path)
         .bind(&p.memory)
         .bind(&p.worktrees)
         .bind(&p.merge)
@@ -898,9 +987,16 @@ impl Store {
         .bind(&p.worktree_sharing)
         .bind(&p.locking)
         .bind(&p.evaluator)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        if p.machine == SERVER {
+            if p.path.is_empty() {
+                sqlx::query("delete from checkouts where project = $1 and machine = 'server'").bind(&p.slug).execute(&mut *tx).await?;
+            } else {
+                sqlx::query("insert into checkouts (project, path) values ($1, $2) on conflict (project, machine) do update set path = $2").bind(&p.slug).bind(&p.path).execute(&mut *tx).await?;
+            }
+        }
+        tx.commit().await
     }
 
     pub async fn remove_project(&self, slug: &str) -> R<bool> {

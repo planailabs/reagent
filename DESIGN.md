@@ -388,7 +388,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 
 *Tasks on machines*
 
-8. `checkouts` (migration: `projects.path` moves there). `projects` must be rebuilt, since SQLite can't drop a unique column, and dropping the old table **deletes every task through `on delete cascade`** unless foreign keys are off, which only works outside a transaction: the file starts with `-- no-transaction`, switches them off, does the rebuild in its own transaction with `foreign_key_check`, and switches them on again. Tested on a filled database; back up reagent.db before the upgrade.
+8. (done) `checkouts` (migration: `projects.path` moves there). `projects` must be rebuilt, since SQLite can't drop a unique column, and dropping the old table **deletes every task through `on delete cascade`** unless foreign keys are off, which only works outside a transaction: the file starts with `-- no-transaction`, switches them off, does the rebuild in its own transaction with `foreign_key_check`, and switches them on again. Tested on a filled database; reagent copies reagent.db before any upgrade (`reagent.db.before-<n>`, by the first migration it lacks), to go back to.
 9. `tasks.machine`; starting there by the UI, the APIs and the CLI; `task_spawn(machine)` and its approval; skills copied.
 10. Persistent worktrees on machines: `persistent_worktrees.machine` in its primary key (migration: the table rebuilt; nothing references it), making, adopting, merging and removing there, `--machine` in the CLI, exclusive ones queuing per machine.
 11. Web UI: the machine picker, a project's checkouts and their persistent worktrees, a machine's state, where a task runs.

@@ -382,3 +382,129 @@ async fn locks_are_taken_while_others_write() {
     }
     assert_eq!(s.locks(None).await.unwrap().len(), 200);
 }
+
+/// A database as the migrations up to `last` leave it, with a row in every table.
+async fn filled_up_to(path: &std::path::Path, last: i64) -> sqlx::SqlitePool {
+    use sqlx::Row;
+    let opts = sqlx::sqlite::SqliteConnectOptions::new().filename(path).create_if_missing(true).foreign_keys(true);
+    let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(opts).await.unwrap();
+    let mut m = sqlx::migrate!("./migrations");
+    m.migrations = m.migrations.iter().filter(|m| m.version <= last).cloned().collect::<Vec<_>>().into();
+    m.run(&pool).await.unwrap();
+    sqlx::query("insert into projects (slug, name, path, env, max_tasks) values ('site', 'Site', '/srv/site', '{\"A\":\"1\"}', 3), ('docs', 'Docs', '/srv/docs', '{}', null)").execute(&pool).await.unwrap();
+    sqlx::query("insert into tasks (id, project, title, prompt, origin, cwd, profile) values ('t0', 'site', 'T', 'p', 'ui', '/srv/site', 'default')").execute(&pool).await.unwrap();
+    // In any order; every reference must hold once all are there.
+    sqlx::query("pragma foreign_keys = off").execute(&pool).await.unwrap();
+    for t in tables(&pool).await {
+        if ["projects", "tasks"].contains(&t.as_str()) {
+            continue;
+        }
+        let refs: Vec<(String, String, Option<String>)> = sqlx::query(sqlx::AssertSqlSafe(format!("select \"from\", \"table\", \"to\" from pragma_foreign_key_list('{t}') order by \"table\" = 'projects' desc"))).fetch_all(&pool).await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+        let (mut names, mut values) = (vec![], vec![]);
+        for c in sqlx::query(sqlx::AssertSqlSafe(format!("select name, type, \"notnull\", dflt_value, pk from pragma_table_info('{t}')"))).fetch_all(&pool).await.unwrap() {
+            let (name, ty): (String, String) = (c.get(0), c.get(1));
+            let to = refs.iter().find(|(f, ..)| *f == name).map(|(_, t, c)| (t.as_str(), c.as_deref().unwrap_or("id")));
+            if to.is_none() && (c.get::<i64, _>(2) == 0 || c.get::<Option<String>, _>(3).is_some()) && c.get::<i64, _>(4) == 0 {
+                continue;
+            }
+            values.push(match (to, ty.to_lowercase().as_str()) {
+                (Some(("projects", _) | (_, "project")), _) => "'site'".to_string(),
+                (Some(("tasks", _)), _) => "'t0'".into(),
+                // Another table's column is filled with its name.
+                (Some((_, c)), "text") => format!("'{c}'"),
+                (_, "integer" | "boolean" | "real") => "1".into(),
+                _ => format!("'{name}'"),
+            });
+            names.push(format!("\"{name}\""));
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!("insert into {t} ({}) values ({})", names.join(", "), values.join(", ")))).execute(&pool).await.unwrap_or_else(|e| panic!("{t}: {e}"));
+    }
+    assert_eq!(sqlx::query_scalar::<_, i64>("select count(*) from pragma_foreign_key_check").fetch_one(&pool).await.unwrap(), 0);
+    pool
+}
+
+async fn tables(pool: &sqlx::SqlitePool) -> Vec<String> {
+    sqlx::query_scalar("select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' and name <> '_sqlx_migrations' order by name").fetch_all(pool).await.unwrap()
+}
+
+/// Every row of every table, as text.
+async fn contents(pool: &sqlx::SqlitePool, tables: &[String]) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut all = std::collections::BTreeMap::new();
+    for t in tables {
+        let cols: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select name from pragma_table_info('{t}') where name <> 'path' or '{t}' <> 'projects' order by name"))).fetch_all(pool).await.unwrap();
+        let row = cols.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(" || '|' || ");
+        all.insert(t.clone(), sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select {row} from {t} order by 1"))).fetch_all(pool).await.unwrap());
+    }
+    all
+}
+
+#[tokio::test]
+async fn moving_paths_to_checkouts_keeps_everything() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("reagent.db");
+    let old = filled_up_to(&path, 33).await;
+    let had = tables(&old).await;
+    let before = contents(&old, &had).await;
+    assert!(before.len() > 20 && before.values().all(|rows| !rows.is_empty()), "a row in every table: {before:?}");
+    old.close().await;
+
+    let s = Store::open(&path).await.unwrap();
+    let now = tables(&s.pool).await;
+    assert_eq!(now.iter().filter(|t| !had.contains(t)).collect::<Vec<_>>(), ["checkouts"]);
+    assert_eq!(contents(&s.pool, &had).await, before);
+    assert_eq!(s.projects().await.unwrap().iter().map(|p| (p.slug.as_str(), p.path.as_str(), p.machine.as_str())).collect::<Vec<_>>(), [("docs", "/srv/docs", "server"), ("site", "/srv/site", "server")]);
+    // References hold as before: on every connection, and from the new table too.
+    for _ in 0..16 {
+        assert_eq!(sqlx::query_scalar::<_, i64>("pragma foreign_keys").fetch_one(&s.pool).await.unwrap(), 1);
+    }
+    assert!(s.remove_project("site").await.unwrap());
+    assert!(s.task("t0").await.unwrap().is_none() && s.checkouts("site").await.unwrap().is_empty());
+
+    // The copy is the database as it was, its owner's only.
+    let copy = d.path().join("reagent.db.before-34");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    let c = sqlx::SqlitePool::connect(&format!("sqlite://{}", copy.display())).await.unwrap();
+    assert_eq!(contents(&c, &had).await, before);
+    assert_eq!(sqlx::query_scalar::<_, String>("select path from projects where slug = 'site'").fetch_one(&c).await.unwrap(), "/srv/site");
+    // Opened again: nothing to upgrade, no other copy.
+    drop(Store::open(&path).await.unwrap());
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("before")).count(), 1);
+}
+
+#[tokio::test]
+async fn an_upgrade_that_would_break_references_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("reagent.db");
+    let old = filled_up_to(&path, 33).await;
+    sqlx::query("pragma foreign_keys = off").execute(&old).await.unwrap();
+    sqlx::query("insert into rules (project, pos, tool, action) values ('nobody', 1, 'x', 'ask')").execute(&old).await.unwrap();
+    let had = tables(&old).await;
+    let before = contents(&old, &had).await;
+    old.close().await;
+    assert!(Store::open(&path).await.is_err());
+    let again = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display())).await.unwrap();
+    assert_eq!((tables(&again).await, contents(&again, &had).await), (had, before));
+}
+
+#[tokio::test]
+async fn a_project_has_a_checkout_per_machine() {
+    let (s, _d) = store().await;
+    s.put_project(&Project::new("site", "Site", "/srv/site")).await.unwrap();
+    s.put_checkout("site", "laptop", "/home/me/site", false).await.unwrap();
+    let there = s.project_on("site", "laptop").await.unwrap().unwrap();
+    assert_eq!((there.path.as_str(), there.machine.as_str()), ("/home/me/site", "laptop"));
+    assert_eq!(s.project_on("site", "other").await.unwrap().unwrap().path, "", "none there");
+    // Its settings kept from there don't move the server's folder.
+    s.put_project(&Project { max_tasks: Some(2), ..there }).await.unwrap();
+    let here = s.project("site").await.unwrap().unwrap();
+    assert_eq!((here.path.as_str(), here.max_tasks), ("/srv/site", Some(2)));
+    s.put_project(&Project::new("docs", "Docs", "")).await.unwrap();
+    assert!(s.checkouts("docs").await.unwrap().is_empty());
+    assert!(s.put_checkout("docs", "laptop", "/home/me/site", false).await.is_err(), "one project per folder and machine");
+    s.put_checkout("site", "laptop", "/home/me/web", true).await.unwrap();
+    assert_eq!(s.checkouts("site").await.unwrap().iter().map(|c| (c.machine.as_str(), c.secrets)).collect::<Vec<_>>(), [("server", false), ("laptop", true)]);
+    s.put_project(&Project { path: "".into(), ..here }).await.unwrap();
+    assert_eq!(s.checkouts("site").await.unwrap().len(), 1, "it left the server");
+    assert!(s.remove_checkout("site", "laptop").await.unwrap());
+}

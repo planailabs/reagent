@@ -199,6 +199,10 @@ pub fn repo_dir(p: &Project, name: &str) -> PathBuf {
 
 /// The services in a project's folder, and what couldn't be read.
 pub fn read_repo(p: &Project) -> (Vec<Service>, Vec<String>) {
+    // No checkout here: nothing to read.
+    if p.path.is_empty() {
+        return (vec![], vec![]);
+    }
     let (mut found, mut errors, mut names) = (vec![], vec![], HashSet::new());
     for d in DIRS {
         let Ok(entries) = std::fs::read_dir(Path::new(&p.path).join(d)) else { continue };
@@ -329,6 +333,9 @@ async fn get(store: &Store, project: &str, name: &str) -> Result<Service, String
 /// Adds or changes a service (by the person when `by_person`: its command is
 /// allowed). A repo service's files are written. A running one restarts with it.
 pub async fn save(store: &Store, p: &Project, mut v: Service, by_person: bool) -> Result<Service, String> {
+    if p.path.is_empty() {
+        return Err(format!("{} has no folder on the server, where this runs", p.slug));
+    }
     v.project = p.slug.clone();
     check(&v)?;
     let old = store.service(&p.slug, &v.name).await.map_err(|e| e.to_string())?;

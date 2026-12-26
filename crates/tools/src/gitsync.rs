@@ -115,6 +115,10 @@ fn apply_repo(s: &mut GitSync, text: &str) -> Result<Vec<&'static str>, String> 
 
 /// A project's places: the folder (""), then each persistent worktree.
 async fn places(store: &reagent_store::Store, p: &Project) -> Vec<(String, PathBuf)> {
+    // Synced on the server only.
+    if p.path.is_empty() {
+        return vec![];
+    }
     let mut all = vec![(String::new(), PathBuf::from(&p.path))];
     for w in store.persistent_worktrees(&p.slug).await.unwrap_or_default() {
         all.push((w.name, PathBuf::from(w.path)));
