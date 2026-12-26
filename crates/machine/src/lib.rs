@@ -2,12 +2,16 @@
 //! Each operation is a whole one (a search, not its file reads) and plain
 //! data, so it can be asked of another machine.
 
+pub mod context;
 pub mod edit;
 pub mod files;
 pub mod git;
+pub mod rules;
+pub mod skills;
 
 use std::path::Path;
 
+pub use context::{Context, ContextQuery};
 pub use files::{FileCall, FileOp, Refused};
 use git::{Found, GitOp, Merged, WorkState};
 
@@ -23,6 +27,21 @@ impl Machine {
         match self {
             // Disk work: off the async threads.
             Machine::Here => tokio::task::spawn_blocking(move || files::run(&call)).await.map_err(|e| Refused::Failed(e.to_string()))?,
+        }
+    }
+
+    /// The checkout's AGENTS.md files, rules and skills.
+    pub async fn context(&self, q: ContextQuery) -> Result<Context, String> {
+        match self {
+            Machine::Here => tokio::task::spawn_blocking(move || context::read(&q)).await.map_err(|e| e.to_string()),
+        }
+    }
+
+    /// The instructions of the skill in `dir` and its other files.
+    pub async fn skill(&self, dir: &Path) -> Result<(String, Vec<String>), String> {
+        let dir = dir.to_path_buf();
+        match self {
+            Machine::Here => tokio::task::spawn_blocking(move || skills::load(&dir)).await.map_err(|e| e.to_string())?,
         }
     }
 

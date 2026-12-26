@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use reagent_machine::{Context, ContextQuery, Machine};
 use reagent_store::{Budget, NewTask, Project, Store, Task};
 use reagent_supervisor as sup;
 use serde_json::{Value, json};
@@ -516,7 +517,7 @@ impl App {
             return Err(format!("{} isn't a design task", t.name()));
         }
         let p = self.project(&t.project).await?;
-        let skills: Vec<String> = self.skills_for(Path::new(&p.path), &p).into_iter().map(|s| s.name).collect();
+        let skills: Vec<String> = self.skills_for(Path::new(&p.path), &p).await?.into_iter().map(|s| s.name).collect();
         Ok(t.report.as_deref().and_then(|r| crate::design::parse_report(r, &self.config, &skills)))
     }
 
@@ -548,14 +549,23 @@ impl App {
         crate::memory::of_project(&self.paths.data, p)
     }
 
+    /// What the checkout says to a task working in `cwd` (having touched these paths).
+    pub async fn checkout_context(&self, cwd: &Path, p: &Project, touched: Vec<String>) -> Result<Context, String> {
+        Machine::Here.context(ContextQuery { cwd: cwd.into(), project: (&p.path).into(), touched }).await
+    }
+
+    pub async fn skills_for(&self, cwd: &Path, p: &Project) -> Result<Vec<Skill>, String> {
+        Ok(self.skills_with(self.checkout_context(cwd, p, vec![]).await?.skills))
+    }
+
     /// The skills a task sees: the system's, the worktree's and project's,
     /// the global places', then the plugins' (source `plugin:<id>`, or
     /// `plugin:<id>/<part>` for a marketplace's plugin).
-    pub fn skills_for(&self, cwd: &Path, p: &Project) -> Vec<Skill> {
+    pub fn skills_with(&self, own: Vec<Skill>) -> Vec<Skill> {
         let plugins = crate::plugins::dirs(&self.paths.data);
         let mut global = self.paths.skills.clone();
         global.extend(plugins.iter().flat_map(|(_, d)| crate::plugins::skill_places(d)));
-        let mut out = skills::discover(cwd, Path::new(&p.path), &global, Some(&self.paths.system_skills));
+        let mut out = skills::discover(own, &global, Some(&self.paths.system_skills));
         for s in &mut out {
             if let Some((id, d)) = plugins.iter().find(|(_, d)| s.dir.starts_with(d)) {
                 s.source = crate::plugins::source(id, crate::plugins::part_of(&crate::plugins::parts(d), &s.dir).as_deref());
@@ -624,13 +634,12 @@ impl App {
 
     /// The rules a task sees: the worktree's and project's, the global
     /// folders' (`~/.agents/rules`, `<data>/rules`), then the plugins'.
-    pub fn rules_for(&self, cwd: &Path, p: &Project) -> Vec<crate::rules::Rule> {
-        let mut out = crate::rules::discover(cwd, Path::new(&p.path), &self.paths.rules);
-        for (_, d) in crate::plugins::dirs(&self.paths.data) {
-            for r in crate::plugins::rules(&d) {
-                if !out.iter().any(|o| o.name == r.name) {
-                    out.push(r);
-                }
+    pub fn rules_with(&self, own: Vec<crate::rules::Rule>) -> Vec<crate::rules::Rule> {
+        let mut out = own;
+        let plugins = crate::plugins::dirs(&self.paths.data);
+        for r in crate::rules::in_places(&self.paths.rules).into_iter().chain(plugins.iter().flat_map(|(_, d)| crate::plugins::rules(d))) {
+            if !out.iter().any(|o| o.name == r.name) {
+                out.push(r);
             }
         }
         out
@@ -707,7 +716,7 @@ impl App {
             None => None,
         };
         let cwd = req.cwd.clone().or_else(|| home.as_ref().map(|w| w.path.clone())).unwrap_or_else(|| p.path.clone());
-        let skills = self.skills_for(Path::new(&cwd), &p);
+        let skills = self.skills_for(Path::new(&cwd), &p).await?;
         for name in &req.skills {
             skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
         }
@@ -884,11 +893,11 @@ impl App {
     async fn spawn(&self, t: &Task) -> Result<Task, String> {
         let p = self.project(&t.project).await?;
         let profile = t.profile.clone();
-        let skills = self.skills_for(Path::new(&t.cwd), &p);
+        let skills = self.skills_for(Path::new(&t.cwd), &p).await?;
         let mut preload = String::new();
         for name in t.skills.iter() {
             let s = skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
-            let (body, files) = skills::load(s)?;
+            let (body, files) = Machine::Here.skill(&s.dir).await?;
             preload.push_str(&format!("\n\n## Skill: {name} (in {})\n\n{body}\n{}", s.dir.display(), if files.is_empty() { String::new() } else { format!("\nIts files: {}\n", files.join(", ")) }));
         }
         // Its kind's role, before what to do.
@@ -1597,7 +1606,7 @@ impl App {
     /// without a change is taken as its answer).
     async fn worktree_nudge(&self, t: &Task) -> Option<String> {
         let w = &t.worktree.as_ref()?.0;
-        let state = reagent_machine::Machine::Here.work_state(&w.path, &w.base).await.ok()?;
+        let state = Machine::Here.work_state(&w.path, &w.base).await.ok()?;
         let (changed, ahead) = state.work().ok()?;
         if changed == 0 && ahead == 0 {
             return None;

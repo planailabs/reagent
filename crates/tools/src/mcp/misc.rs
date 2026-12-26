@@ -356,16 +356,16 @@ impl SkillTools {
     #[tool(description = "The skills you have: name, description, where it's from.")]
     async fn skill_list(&self, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
-        let s = self.0.skills_for(Path::new(&t.cwd), &p);
+        let s = self.0.skills_for(Path::new(&t.cwd), &p).await?;
         Ok(if s.is_empty() { "no skills (they live in .agents/skills/<name>/SKILL.md)".into() } else { s.iter().map(|s| format!("{} ({}) — {}", s.name, s.source, s.description)).collect::<Vec<_>>().join("\n") })
     }
 
     #[tool(description = "Load a skill: its instructions, its folder and the files in it (read them with fs.read, run its scripts with shell.exec).")]
     async fn skill_load(&self, Parameters(a): Parameters<SkillName>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
-        let skills = self.0.skills_for(Path::new(&t.cwd), &p);
+        let skills = self.0.skills_for(Path::new(&t.cwd), &p).await?;
         let s = skills.iter().find(|s| s.name == a.name).ok_or_else(|| format!("no skill {:?} (skills.skill_list lists them)", a.name))?;
-        let (body, files) = crate::skills::load(s)?;
+        let (body, files) = reagent_machine::Machine::Here.skill(&s.dir).await?;
         Ok(format!("# Skill {} (in {})\n\n{body}{}", s.name, s.dir.display(), if files.is_empty() { String::new() } else { format!("\n\nFiles: {}", files.join(", ")) }))
     }
 }

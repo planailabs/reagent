@@ -46,12 +46,15 @@ pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> R
     {
         roots.push(PathBuf::from(h.path));
     }
-    if !op.writes() {
-        roots.extend(app.paths.skills.iter().cloned());
-        roots.extend(app.skills_for(Path::new(&t.cwd), p).into_iter().map(|s| s.dir));
+    let mut call = FileCall { cwd: PathBuf::from(&t.cwd), roots, op };
+    let mut done = Machine::Here.file(call.clone()).await;
+    // The skills' folders too, for reading; looked for only when it's in no other place.
+    if matches!(done, Err(Refused::Outside(_))) && !call.op.writes() {
+        call.roots.extend(app.paths.skills.iter().cloned());
+        call.roots.extend(app.skills_for(Path::new(&t.cwd), p).await?.into_iter().map(|s| s.dir));
+        done = Machine::Here.file(call.clone()).await;
     }
-    let call = FileCall { cwd: PathBuf::from(&t.cwd), roots, op };
-    let real = match Machine::Here.file(call.clone()).await {
+    let real = match done {
         Ok(out) => return Ok(out),
         Err(Refused::Failed(e)) => return Err(e),
         Err(Refused::Outside(real)) => real,

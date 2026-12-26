@@ -839,7 +839,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                     anyhow::ensure!(t.origin == "design", "{} isn't a design task", t.title);
                     let p = store.project(&t.project).await?.ok_or_else(|| anyhow::anyhow!("its project is gone"))?;
                     let paths = reagent_tools::app::Paths::new(&data);
-                    let skills: Vec<String> = reagent_tools::skills::discover(std::path::Path::new(&p.path), std::path::Path::new(&p.path), &paths.skills, Some(&paths.system_skills)).into_iter().map(|s| s.name).collect();
+                    let skills: Vec<String> = reagent_tools::skills::discover(reagent_tools::skills::in_checkout(std::path::Path::new(&p.path), std::path::Path::new(&p.path)), &paths.skills, Some(&paths.system_skills)).into_iter().map(|s| s.name).collect();
                     let Some(prop) = t.report.as_deref().and_then(|r| reagent_tools::design::parse_report(r, &config, &skills)) else {
                         anyhow::bail!("no proposal yet ({} is {})", t.title, t.state);
                     };

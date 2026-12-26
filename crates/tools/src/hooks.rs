@@ -74,22 +74,21 @@ pub async fn context_parts(app: &App, task: &reagent_store::Task) -> Vec<(String
             parts.push((format!("agents:{}", f.display()), format!("Your global AGENTS.md ({}), for every project:\n\n{}", f.display(), body(text))));
         }
     }
-    for dir in [Path::new(&task.cwd), Path::new(&p.path)] {
-        if let Ok(text) = std::fs::read_to_string(dir.join("AGENTS.md")) {
-            parts.push(("agents".into(), format!("The project's AGENTS.md ({}):\n\n{}", dir.join("AGENTS.md").display(), body(text))));
-            break;
-        }
-    }
     let touched = app.touched.lock().unwrap().get(&task.id).cloned().unwrap_or_default();
+    let own = app.checkout_context(Path::new(&task.cwd), &p, touched.clone()).await.unwrap_or_else(|e| {
+        tracing::warn!(task = %task.id, error = %e, "the checkout's AGENTS.md, rules and skills can't be read");
+        Default::default()
+    });
+    if let Some(d) = own.agents {
+        parts.push(("agents".into(), format!("The project's AGENTS.md ({}):\n\n{}", d.path.display(), body(d.text))));
+    }
     // A subfolder's AGENTS.md, once the task touched something under it (it adds to the root's; nearer wins).
-    for f in crate::rules::nested_agents(&touched, Path::new(&task.cwd), Path::new(&p.path)) {
-        if let Ok(text) = std::fs::read_to_string(&f) {
-            let dir = f.parent().unwrap_or(&f).display().to_string();
-            parts.push((format!("agents:{}", f.display()), format!("AGENTS.md for {dir} (applies to files under it; where it differs from an outer one, it wins):\n\n{}", body(text))));
-        }
+    for d in own.nested {
+        let dir = d.path.parent().unwrap_or(&d.path).display().to_string();
+        parts.push((format!("agents:{}", d.path.display()), format!("AGENTS.md for {dir} (applies to files under it; where it differs from an outer one, it wins):\n\n{}", body(d.text))));
     }
     // Rules (.agents/rules): each that applies on its own, those to read when they fit listed.
-    let rules = app.rules_for(Path::new(&task.cwd), &p);
+    let rules = app.rules_with(own.rules);
     let mut described = vec![];
     for r in &rules {
         if r.always || crate::rules::matches(r, &touched, Path::new(&task.cwd), Path::new(&p.path)) {
@@ -113,7 +112,7 @@ pub async fn context_parts(app: &App, task: &reagent_store::Task) -> Vec<(String
     if !todos.is_empty() {
         parts.push(("todos".into(), format!("Your todo list (todo.todo_update keeps it current):\n{}", crate::mcp::misc::todo_text(&todos))));
     }
-    let skills = app.skills_for(Path::new(&task.cwd), &p);
+    let skills = app.skills_with(own.skills);
     let (system, own): (Vec<_>, Vec<_>) = skills.into_iter().partition(|s| s.source == "system");
     let mut text = String::new();
     if !own.is_empty() {

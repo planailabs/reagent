@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub const DIRS: [&str; 2] = [".agents/rules", ".agent/rules"];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Rule {
     /// Its path under the rules folder, without the extension.
     pub name: String,

@@ -6,7 +6,6 @@ pub mod evaluator;
 pub mod memory;
 pub mod plugins;
 pub mod policy;
-pub mod rules;
 pub mod skills;
 pub mod app;
 pub mod cluster;
@@ -27,4 +26,4 @@ pub mod sweeper;
 pub mod templates;
 pub mod triggers;
 
-pub use reagent_machine::{edit, git};
+pub use reagent_machine::{edit, git, rules};

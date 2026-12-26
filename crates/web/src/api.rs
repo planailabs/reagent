@@ -827,10 +827,11 @@ async fn remove_worktree(s: S, _: Who, q: RemoveWorktree) -> R {
 /// The rules the project's tasks get (`.agents/rules`, global, plugins') and when.
 async fn project_rules(s: S, _: Who, p: ProjectRef) -> R {
     let p = s.w.app.project(&p.project).await?;
+    let own = s.w.app.checkout_context(std::path::Path::new(&p.path), &p, vec![]).await?.rules;
     let out: Vec<Value> = s
         .w
         .app
-        .rules_for(std::path::Path::new(&p.path), &p)
+        .rules_with(own)
         .iter()
         .map(|r| {
             let when = if r.always { "always".to_string() } else if !r.globs.is_empty() { format!("for {}", r.globs.join(", ")) } else { "listed".into() };
@@ -842,16 +843,14 @@ async fn project_rules(s: S, _: Who, p: ProjectRef) -> R {
 
 async fn skills(s: S, _: Who, p: ProjectRef) -> R {
     let p = s.w.app.project(&p.project).await?;
-    let mut list = s.w.app.skills_for(std::path::Path::new(&p.path), &p);
+    let mut list = s.w.app.skills_for(std::path::Path::new(&p.path), &p).await?;
     // The project's and global ones first; reagent's own docs after.
     list.sort_by_key(|sk| sk.source == "system");
-    let out: Vec<Value> = list
-        .iter()
-        .map(|sk| {
-            let files = reagent_tools::skills::load(sk).map(|(_, f)| f).unwrap_or_default();
-            json!({"name": sk.name, "description": sk.description, "source": sk.source, "dir": sk.dir, "files": files})
-        })
-        .collect();
+    let mut out = vec![];
+    for sk in &list {
+        let files = reagent_machine::Machine::Here.skill(&sk.dir).await.map(|(_, f)| f).unwrap_or_default();
+        out.push(json!({"name": sk.name, "description": sk.description, "source": sk.source, "dir": sk.dir, "files": files}));
+    }
     Ok(Json(json!(out)))
 }
 
