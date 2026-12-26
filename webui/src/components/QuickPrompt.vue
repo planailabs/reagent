@@ -2,6 +2,8 @@
 // A prompt for any project, fast: the project, what to do, limits from presets (or typed), skills.
 import { computed, onMounted, ref, watch } from "vue";
 import { get, post } from "../lib/api.js";
+import { machineFor } from "../lib/format.js";
+import MachinePicker from "./MachinePicker.vue";
 import SkillPicker from "./SkillPicker.vue";
 import TemplateForm from "./TemplateForm.vue";
 
@@ -14,8 +16,11 @@ const KEPT = "reagent-quick";
 
 const projects = ref([]);
 const skills = ref([]);
-const form = ref({ project: "", title: "", prompt: "", skills: [], worktree: "" });
+const form = ref({ project: "", title: "", prompt: "", skills: [], worktree: "", machine: "server" });
 const homes = ref([]);
+const checkouts = ref([]);
+/** The persistent worktrees on the picked machine. */
+const homesThere = computed(() => homes.value.filter((w) => w.machine === form.value.machine));
 /** Per limit: "default" (the project's), "unlimited", or a number. */
 const limits = ref({ tokens: "default", cost: "default", minutes: "default" });
 const typed = ref({ tokens: "", cost: "", minutes: "" });
@@ -66,7 +71,7 @@ async function startTask() {
     else if (typeof v === "number") budget[k] = v;
   }
   try {
-    const body = { project: form.value.project, title: form.value.title, prompt: form.value.prompt, skills: form.value.skills, budget, unlimited, worktree: form.value.worktree || undefined };
+    const body = { project: form.value.project, title: form.value.title, prompt: form.value.prompt, skills: form.value.skills, budget, unlimited, worktree: form.value.worktree || undefined, machine: form.value.machine || undefined };
     if (form_like.value) Object.assign(body, { template: tf.value.current.name, values: values.value, prompt: "" });
     const t = await post("/api/tasks", body);
     try {
@@ -93,6 +98,8 @@ watch(
     form.value.skills = [];
     form.value.worktree = "";
     homes.value = slug ? (await get(`/api/projects/${slug}/worktrees`).catch(() => ({ worktrees: [] }))).worktrees : [];
+    checkouts.value = slug ? await get(`/api/projects/${slug}/checkouts`).catch(() => []) : [];
+    form.value.machine = machineFor(checkouts.value, "server");
     skills.value = slug ? await get(`/api/projects/${slug}/skills`).catch(() => []) : [];
     templates.value = slug ? await get(`/api/templates?project=${encodeURIComponent(slug)}`).catch(() => []) : [];
     if (pending) {
@@ -117,10 +124,11 @@ watch(
             <option v-for="p in projects" :key="p.slug" :value="p.slug">{{ p.name }}</option>
           </select>
         </label>
-        <label v-if="homes.length">works in
+        <MachinePicker v-model="form.machine" :checkouts="checkouts" @update:model-value="form.worktree = ''" />
+        <label v-if="homesThere.length">works in
           <select v-model="form.worktree" aria-label="works in">
             <option value="">the project folder</option>
-            <option v-for="w in homes" :key="w.name" :value="w.name" :disabled="w.missing">{{ w.name }} · {{ w.branch }}</option>
+            <option v-for="w in homesThere" :key="w.name" :value="w.name" :disabled="w.missing">{{ w.name }} · {{ w.branch }}</option>
           </select>
         </label>
         <input v-model="form.title" class="grow" :placeholder="form_like && tf.current.title ? `title (empty: ${tf.render(tf.current.title)})` : 'title (empty: the agent names it)'" aria-label="title" />

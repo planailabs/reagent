@@ -18,11 +18,20 @@ export function waitText(t) {
       return `merge ${w.branch} into ${w.base}`;
     case "budget":
       return "over budget";
+    case "machine":
+      return `waits for ${w.machine}`;
     case "lock":
       return `queued: waits for a lock: ${w.busy}`;
     default:
       return w.kind;
   }
+}
+
+/** Where a new task works: what was picked if it's still possible, else the server, else the first one connected. */
+export function machineFor(checkouts, picked) {
+  const can = (m) => checkouts.some((c) => c.machine === m && c.connected);
+  if (can(picked)) return picked;
+  return can("server") ? "server" : (checkouts.find((c) => c.connected)?.machine ?? "");
 }
 
 /** `fs__read` → `fs.read`. */

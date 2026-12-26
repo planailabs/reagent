@@ -1,4 +1,7 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync, spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 const project = new URL("../../target/tmp/e2e/project", import.meta.url).pathname;
@@ -349,6 +352,79 @@ test("a machine is added, its token shown once, and revoked", async ({ page }) =
   page.once("dialog", (d) => d.accept());
   await box.locator("tr", { hasText: "laptop" }).getByRole("button", { name: "revoke" }).click();
   await expect(box.locator("tr", { hasText: "laptop" })).toHaveCount(0);
+});
+
+test("a laptop connects, a project gets a checkout there, a task and a worktree too; it goes to sleep", async ({ page, baseURL }) => {
+  const dir = mkdtempSync(join(tmpdir(), "reagent-laptop-"));
+  const bin = new URL("../../target/debug/reagent-local", import.meta.url).pathname;
+  const env = { ...process.env, REAGENT_LOCAL_CONFIG: join(dir, "config"), REAGENT_LOCAL_DATA: join(dir, "data") };
+  const local = (args, more = {}) => execFileSync(bin, args, { env, encoding: "utf8", ...more });
+  let serving;
+  try {
+    execSync("mkdir code && cd code && git init -q -b main && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init", { cwd: dir, shell: "/bin/sh" });
+    // No choice of machine while there's none.
+    await page.goto("/#/project/site/new");
+    await expect(page.getByLabel("title", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("machine", { exact: true })).toHaveCount(0);
+    await page.goto("/#/settings");
+    const box = page.getByLabel("machines", { exact: true });
+    await box.getByLabel("machine name").fill("lap");
+    await box.getByRole("button", { name: "add a machine" }).click();
+    const token = (await box.getByLabel("new machine token").locator("code").first().textContent()).trim();
+    local(["login", baseURL, "--token-stdin"], { input: `${token}\n` });
+    local(["add", join(dir, "code")]);
+    serving = spawn(bin, ["serve"], { env, stdio: "ignore" });
+    await expect(box.locator("tr", { hasText: "lap" })).toContainText("now (reagent-local", { timeout: 15000 });
+
+    await page.goto("/#/project/site/settings");
+    await page.getByLabel("checkout machine").selectOption("lap");
+    await page.getByLabel("checkout folder").fill("/etc");
+    await page.getByRole("button", { name: "add a checkout" }).click();
+    await expect(page.getByLabel("checkouts").getByRole("alert")).toContainText("none of the folders registered");
+    await page.getByLabel("checkout machine").selectOption("lap");
+    await page.getByLabel("checkout folder").fill(join(dir, "code"));
+    await page.getByRole("button", { name: "add a checkout" }).click();
+    const checkout = page.getByLabel("checkout on lap");
+    await expect(checkout).toContainText("connected");
+    await expect(checkout.getByLabel("secrets on lap")).not.toBeChecked();
+
+    await page.goto("/#/project/site/worktrees");
+    await page.getByLabel("worktree name").fill("far");
+    await page.getByLabel("machine", { exact: true }).selectOption("lap");
+    await page.getByRole("button", { name: "make a worktree" }).click();
+    const card = page.getByLabel("worktree lap/far");
+    await expect(card).toContainText("on lap");
+    await expect(card).toContainText("0 ahead");
+
+    await page.goto("/#/project/site/new");
+    await page.getByLabel("machine", { exact: true }).selectOption("lap");
+    await page.getByLabel("works in").selectOption("far");
+    await page.getByLabel("title", { exact: true }).fill("Far away");
+    await page.getByLabel("what to do").fill("go");
+    await page.getByRole("button", { name: "start" }).click();
+    await expect(page.locator(".reports")).toContainText("Done: Far away");
+    await expect(page.locator("section").first()).toContainText("on lap");
+    await page.goto("/#/project/site/worktrees");
+    page.once("dialog", (d) => d.accept());
+    await card.getByRole("button", { name: "remove" }).click();
+    await expect(card).toHaveCount(0);
+
+    serving.kill();
+    await page.goto("/#/project/site/settings");
+    await expect(checkout).toContainText("away", { timeout: 15000 });
+    page.once("dialog", (d) => d.accept());
+    await checkout.getByRole("button", { name: "forget" }).click();
+    await expect(checkout).toHaveCount(0);
+    await page.request.delete("/api/machines/lap");
+  } finally {
+    serving?.kill();
+    try {
+      local(["supervisor", "--stop"], { stdio: "ignore" });
+    } catch {
+      /* it didn't start */
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("an MCP server is added, reported and removed", async ({ page }) => {

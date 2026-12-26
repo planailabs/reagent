@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { del, get, post, put } from "../lib/api.js";
-import { budget, flatten, tree } from "../lib/format.js";
+import { budget, flatten, machineFor, tree } from "../lib/format.js";
 import TaskRow from "./TaskRow.vue";
 import Rules from "./Rules.vue";
 import Cron from "./Cron.vue";
@@ -14,6 +14,8 @@ import SkillPicker from "./SkillPicker.vue";
 import TemplateForm from "./TemplateForm.vue";
 import Templates from "./Templates.vue";
 import Worktrees from "./Worktrees.vue";
+import Checkouts from "./Checkouts.vue";
+import MachinePicker from "./MachinePicker.vue";
 import Services from "./Services.vue";
 import Sync from "./Sync.vue";
 import Locks from "./Locks.vue";
@@ -28,8 +30,11 @@ const skills = ref([]);
 const rules = ref([]);
 const config = ref(null);
 const error = ref("");
-const start = ref({ title: "", prompt: "", profile: "", kind: "", skills: [], tokens: "", cost: "", minutes: "", worktree: "", locks: [], on_busy: null });
+const start = ref({ title: "", prompt: "", profile: "", kind: "", skills: [], tokens: "", cost: "", minutes: "", worktree: "", machine: "server", locks: [], on_busy: null });
 const homes = ref([]);
+const checkouts = ref([]);
+/** The persistent worktrees on the picked machine. */
+const homesThere = computed(() => homes.value.filter((w) => w.machine === start.value.machine));
 const settings = ref(null);
 const templates = ref([]);
 const chosen = ref("");
@@ -51,6 +56,8 @@ async function load() {
     skills.value = await get(`/api/projects/${props.slug}/skills`);
     rules.value = await get(`/api/projects/${props.slug}/agent-rules`);
     homes.value = (await get(`/api/projects/${props.slug}/worktrees`)).worktrees;
+    checkouts.value = await get(`/api/projects/${props.slug}/checkouts`);
+    start.value.machine = machineFor(checkouts.value, start.value.machine);
     templates.value = (await get(`/api/templates?project=${encodeURIComponent(props.slug)}`)).filter((t) => !t.project || t.project === props.slug);
     config.value ??= await get("/api/config");
     if (!settings.value) {
@@ -85,6 +92,7 @@ async function startTask() {
       skills: start.value.skills,
       budget: budget(start.value),
       worktree: start.value.worktree || undefined,
+      machine: start.value.machine || undefined,
       locks: start.value.locks,
       on_busy: start.value.on_busy || undefined,
       ...(formLike.value ? { template: tf.value.current.name, values: values.value, prompt: "" } : {}),
@@ -155,7 +163,7 @@ watch(() => [props.slug, showAll.value, live.tick], load);
 
 <template>
   <section v-if="p">
-    <h2>{{ p.name }} <span class="dim">{{ p.path }}</span></h2>
+    <h2>{{ p.name }} <span class="dim">{{ p.path || "no folder on the server" }}</span></h2>
     <nav class="row tabs">
       <a v-for="t in ['tasks', 'new', 'templates', 'worktrees', 'sync', 'cron', 'triggers', 'services', 'locks', 'policy', 'memory', 'skills', 'mcp', 'secrets', 'settings']" :key="t" :href="`#/project/${slug}/${t}`" :class="{ on: tab === t }">{{ t }}</a>
     </nav>
@@ -172,10 +180,11 @@ watch(() => [props.slug, showAll.value, live.tick], load);
       <TemplateForm v-if="templates.length" ref="tf" v-model:chosen="chosen" v-model:values="values" :templates="templates" :project="slug" @pick="applyTemplate" />
       <input v-model="start.title" :placeholder="formLike && tf.current.title ? `title (empty: ${tf.render(tf.current.title)})` : 'title (empty: the agent names it)'" aria-label="title" />
       <textarea v-if="!formLike" v-model="start.prompt" placeholder="what to do" aria-label="what to do" required></textarea>
-      <label v-if="homes.length">works in
+      <MachinePicker v-model="start.machine" :checkouts="checkouts" @update:model-value="start.worktree = ''" />
+      <label v-if="homesThere.length">works in
         <select v-model="start.worktree" aria-label="works in">
           <option value="">the project folder</option>
-          <option v-for="w in homes" :key="w.name" :value="w.name" :disabled="w.missing">{{ w.name }} · {{ w.branch }}{{ w.sharing_now === "exclusive" ? " · one task at a time" : "" }}</option>
+          <option v-for="w in homesThere" :key="w.name" :value="w.name" :disabled="w.missing">{{ w.name }} · {{ w.branch }}{{ w.sharing_now === "exclusive" ? " · one task at a time" : "" }}</option>
         </select>
       </label>
       <div class="row">
@@ -201,7 +210,7 @@ watch(() => [props.slug, showAll.value, live.tick], load);
     </form>
 
     <Templates v-if="tab === 'templates'" :project="slug" @changed="load" />
-    <Worktrees v-if="tab === 'worktrees'" :slug="slug" :sharing="p.worktree_sharing" @changed="load" />
+    <Worktrees v-if="tab === 'worktrees'" :slug="slug" :sharing="p.worktree_sharing" :checkouts="checkouts" @changed="load" />
     <Sync v-if="tab === 'sync'" :slug="slug" />
     <Cron v-if="tab === 'cron'" :slug="slug" :config="config" />
     <Triggers v-else-if="tab === 'triggers'" :slug="slug" :config="config" />
@@ -227,9 +236,10 @@ watch(() => [props.slug, showAll.value, live.tick], load);
       </details>
     </template>
 
-    <form v-else-if="tab === 'settings' && settings" class="stack" @submit.prevent="save">
+    <template v-else-if="tab === 'settings' && settings">
+    <form class="stack" @submit.prevent="save">
       <label>name <input v-model="settings.name" /></label>
-      <label>folder <input v-model="settings.path" size="50" /></label>
+      <label>folder <input v-model="settings.path" size="50" placeholder="none on the server" /></label>
       <label>memory <select v-model="settings.memory"><option>central</option><option>repo</option></select> <span class="dim">central: in reagent's data; repo: .reagent/memory in the folder</span></label>
       <label>worktrees <select v-model="settings.worktrees"><option>central</option><option>repo</option></select></label>
       <label>merging <select v-model="settings.merge"><option>review</option><option>approve</option><option>auto</option></select></label>
@@ -283,6 +293,8 @@ watch(() => [props.slug, showAll.value, live.tick], load);
       <label>environment for its commands (JSON) <textarea v-model="settings.env" rows="4"></textarea></label>
       <div class="row"><button type="submit">save</button><span class="grow"></span><button type="button" @click="remove">remove project</button></div>
     </form>
+    <Checkouts :slug="slug" @changed="load" />
+    </template>
   </section>
   <p v-else-if="error" class="err">{{ error }}</p>
 </template>

@@ -1,12 +1,14 @@
 <script setup>
 // The person's other machines: a token each, for the reagent-local that serves it.
-import { onMounted, ref } from "vue";
+import { inject, onMounted, ref, watch } from "vue";
 import { del, get, post } from "../lib/api.js";
 
+const live = inject("live");
 const machines = ref([]);
 const name = ref("");
 const made = ref(null);
 const error = ref("");
+const origin = location.origin;
 
 async function load() {
   machines.value = await get("/api/machines").catch((e) => ((error.value = e.message), []));
@@ -32,6 +34,7 @@ async function revoke(m) {
 }
 
 onMounted(load);
+watch(() => live.tick, load);
 </script>
 
 <template>
@@ -52,7 +55,7 @@ onMounted(load);
     </form>
     <div v-if="made" class="err" aria-label="new machine token">
       the token for <span class="hi">{{ made.name }}</span> (shown only now): <code>{{ made.token }}</code>
-      <div class="dim">for its reagent-local; it opens nothing else</div>
+      <div class="dim">on {{ made.name }}: <code>reagent-local login {{ origin }}</code> asks for it; then <code>reagent-local add --project &lt;id&gt;</code> in a project's folder, and <code>reagent-local serve</code></div>
     </div>
   </div>
 </template>

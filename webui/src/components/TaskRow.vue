@@ -9,6 +9,7 @@ defineProps({ t: { type: Object, required: true }, depth: { type: Number, defaul
     <span class="glyph" :title="t.state">{{ glyph(t.state) }}</span>
     <span class="hi title">{{ t.title || "untitled task" }}</span>
     <span v-if="project" class="dim">{{ t.project }}</span>
+    <span v-if="t.machine && t.machine !== 'server'" class="dim">on {{ t.machine }}</span>
     <span class="dim wait">{{ waitText(t) }}</span>
     <span class="grow"></span>
     <span class="dim">{{ t.tokens }} tok · {{ money(t.cost) }} · {{ ago(t.updated) }}</span>

@@ -18,6 +18,8 @@ are summarised as they go.
   profile, budgets, environment, nix dev shell, how many tasks may run at once.
 - **Tasks**: one agent each, with a title and a prompt, in a project.
   See `reagent-tasks`. A task can start **subtasks** (`reagent-subtasks`).
+- **Machines**: the person's laptop or workstation, connected through
+  `reagent-local`, for tasks to work on (`reagent-machines`).
 - **Tools**: files, commands, terminals, git worktrees, memory, skills,
   subtasks, questions, todos, working memory, secrets, triggers, plus MCP servers the person
   adds (`reagent-tools`).

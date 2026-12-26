@@ -136,7 +136,8 @@ mod tests {
             assert!(name.starts_with("reagent") && !description.is_empty() && body.len() > 200, "{name}");
             // Every skill another names exists.
             for r in regex::Regex::new(r"`(reagent-[a-z-]+)`").unwrap().captures_iter(&body) {
-                assert!(system_text(&r[1]).is_some(), "{name} names {}", &r[1]);
+                // (reagent-local is the program on another machine.)
+                assert!(&r[1] == "reagent-local" || system_text(&r[1]).is_some(), "{name} names {}", &r[1]);
             }
         }
         assert!(system_text("nope").is_none());

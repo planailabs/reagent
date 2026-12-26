@@ -420,8 +420,10 @@ async fn events(State(s): State<S>) -> Sse<impl futures::Stream<Item = Result<Ev
 
 /// Everything waiting for the person.
 async fn inbox(s: S, _: Who, _: Nothing) -> R {
+    // Waiting for its machine isn't waiting for the person.
+    let for_machine = |t: &reagent_store::Task| t.wait.as_ref().is_some_and(|w| w.0["kind"] == "machine");
     let tasks = db(s.w.app.store.tasks(None, None, true, 1000).await)?;
-    let waiting: Vec<_> = tasks.into_iter().filter(|t| t.state == "waiting" || t.state == "failed").collect();
+    let waiting: Vec<_> = tasks.into_iter().filter(|t| (t.state == "waiting" && !for_machine(t)) || t.state == "failed").collect();
     let failed = db(s.w.app.store.tasks(None, None, false, 200).await)?.into_iter().filter(|t| t.state == "failed").collect::<Vec<_>>();
     let unseen: Vec<_> = db(s.w.app.store.notifications(100).await)?.into_iter().filter(|n| !n.seen).collect();
     // Triggers whose script waits for the person's approval.

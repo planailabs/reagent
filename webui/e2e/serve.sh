@@ -10,7 +10,7 @@ tmp="$root/target/tmp/e2e"
 "$root/target/debug/reagent" --data "$tmp/data" supervisor --stop >/dev/null 2>&1 || true
 rm -rf "$tmp"
 mkdir -p "$tmp/data" "$tmp/project"
-cargo build -q -p reagent --manifest-path "$root/Cargo.toml"
+cargo build -q -p reagent -p reagent-local --manifest-path "$root/Cargo.toml"
 # Other ports (when something else has these): REAGENT_E2E_PORT, REAGENT_E2E_MOCK_PORT.
 port="${REAGENT_E2E_PORT:-8790}" mock_port="${REAGENT_E2E_MOCK_PORT:-8791}"
 node "$here/mock-llm.mjs" "$mock_port" &

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ago, applyAgent, budget, flatten, glyph, messageText, money, tree, waitText } from "../src/lib/format.js";
+import { ago, applyAgent, budget, flatten, glyph, machineFor, messageText, money, tree, waitText } from "../src/lib/format.js";
 import { sections } from "../src/lib/transcript.js";
 
 test("states have glyphs and waits words", () => {
@@ -10,8 +10,18 @@ test("states have glyphs and waits words", () => {
   assert.equal(waitText({ state: "waiting", wait: { kind: "question", question: "red?" } }), "answer: red?");
   assert.equal(waitText({ state: "waiting", wait: { kind: "merge", branch: "reagent/x", base: "main" } }), "merge reagent/x into main");
   assert.equal(waitText({ state: "queued", wait: { kind: "lock", busy: "deploy, held by task X" } }), "queued: waits for a lock: deploy, held by task X");
+  assert.equal(waitText({ state: "waiting", wait: { kind: "machine", machine: "laptop" } }), "waits for laptop");
   assert.equal(waitText({ state: "failed" }), "failed");
   assert.equal(waitText({ state: "running" }), "");
+});
+
+test("a new task's machine", () => {
+  const server = { machine: "server", connected: true };
+  const laptop = { machine: "laptop", connected: true };
+  assert.equal(machineFor([server, laptop], "laptop"), "laptop");
+  assert.equal(machineFor([server, { ...laptop, connected: false }], "laptop"), "server");
+  assert.equal(machineFor([laptop], ""), "laptop");
+  assert.equal(machineFor([{ ...laptop, connected: false }], "laptop"), "");
 });
 
 test("times and money", () => {

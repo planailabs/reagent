@@ -91,8 +91,8 @@ async function act(path, body = {}) {
 async function cloneTask() {
   error.value = "";
   try {
-    const { project, title, prompt, profile, kind, skills, budget, home } = t.value;
-    const n = await post("/api/tasks", { project, title, prompt, profile, kind, skills, budget, worktree: home ?? "" });
+    const { project, title, prompt, profile, kind, skills, budget, home, machine } = t.value;
+    const n = await post("/api/tasks", { project, title, prompt, profile, kind, skills, budget, worktree: home ?? "", machine });
     location.hash = `#/task/${n.id}`;
   } catch (e) {
     error.value = e.message;
@@ -242,7 +242,8 @@ watch(() => (t.value?.agent ? live.agentTick[t.value.agent] : 0), () => load());
     </div>
     <div v-if="t.state === 'queued'" class="dim" aria-label="why it's queued">{{ waitText(t) }}</div>
     <div v-if="t.parent" class="dim">subtask of <a :href="`#/task/${t.parent}`">{{ t.parent.slice(0, 8) }}</a></div>
-    <div class="dim">in {{ t.cwd }}<span v-if="t.home"> · persistent worktree <a :href="`#/project/${t.project}/worktrees`">{{ t.home }}</a></span><span v-if="t.worktree"> · worktree {{ t.worktree.branch }} (from {{ t.worktree.base }})</span></div>
+    <div v-if="t.state === 'waiting' && t.wait?.kind === 'machine'" class="err" aria-label="waits for its machine">waits for {{ t.wait.machine }}, which isn't connected: it goes on when it's back (<code>reagent-local serve</code> there)</div>
+    <div class="dim">in {{ t.cwd }}<span v-if="t.machine !== 'server'"> on <span class="hi">{{ t.machine }}</span></span><span v-if="t.home"> · persistent worktree <a :href="`#/project/${t.project}/worktrees`">{{ t.home }}</a></span><span v-if="t.worktree"> · worktree {{ t.worktree.branch }} (from {{ t.worktree.base }})</span></div>
 
     <div class="row controls">
       <button :disabled="!['running', 'waiting'].includes(t.state)" @click="act('pause', { mode: 'quick' })">pause</button>

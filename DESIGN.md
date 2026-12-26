@@ -320,7 +320,7 @@ Named in: a task's start (`StartTask.locks`, `on_busy`: the web UI's new task fo
 
 ## Machines (planned)
 
-Being built: Order of work, below, says what is done; the web UI doesn't show machines everywhere yet. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
+Being built: Order of work, below, says what is done. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
 
 | | |
 |---|---|
@@ -391,7 +391,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 8. (done) `checkouts` (migration: `projects.path` moves there). `projects` must be rebuilt, since SQLite can't drop a unique column, and dropping the old table **deletes every task through `on delete cascade`** unless foreign keys are off, which only works outside a transaction: the file starts with `-- no-transaction`, switches them off, does the rebuild in its own transaction with `foreign_key_check`, and switches them on again. Tested on a filled database; reagent copies reagent.db before any upgrade (`reagent.db.before-<n>`, by the first migration it lacks), to go back to.
 9. (done) `tasks.machine`; starting there by the UI, the APIs and the CLI; `task_spawn(machine)` and its approval; skills copied.
 10. (done) Persistent worktrees on machines: `persistent_worktrees.machine` in its primary key (migration: the table rebuilt; nothing references it), making, adopting, merging and removing there over the API (the CLI, another process, only reaches the server's), exclusive ones queuing per machine.
-11. Web UI: the machine picker, a project's checkouts and their persistent worktrees, a machine's state, where a task runs.
+11. (done) Web UI: the machine picker, a project's checkouts and their persistent worktrees, a machine's state, where a task runs.
 
 *Away and back*
 

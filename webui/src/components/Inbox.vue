@@ -13,7 +13,7 @@ const error = ref("");
 async function load() {
   try {
     inbox.value = await get("/api/inbox");
-    active.value = (await get("/api/tasks?active=true")).filter((t) => t.state !== "waiting");
+    active.value = (await get("/api/tasks?active=true")).filter((t) => t.state !== "waiting" || t.wait?.kind === "machine");
   } catch (e) {
     error.value = e.message;
   }
