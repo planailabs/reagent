@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use reagent_machine::Machine;
 use reagent_store::{PersistentWorktree, Project, Store, Task};
 use serde::{Deserialize, Serialize};
 
@@ -63,10 +64,6 @@ fn check_sharing(s: Option<&str>) -> Result<(), String> {
     }
 }
 
-fn same(a: &Path, b: &Path) -> bool {
-    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
-}
-
 /// Whether tasks take this worktree one at a time.
 pub fn exclusive(p: &Project, w: &PersistentWorktree) -> bool {
     w.sharing.as_deref().unwrap_or(&p.worktree_sharing) == "exclusive"
@@ -102,13 +99,7 @@ impl Worktrees<'_> {
     }
 
     async fn info(&self, p: &Project, w: PersistentWorktree) -> WorktreeInfo {
-        let dir = PathBuf::from(&w.path);
-        let missing = !dir.is_dir();
-        let (ahead, changes) = if missing {
-            (None, None)
-        } else {
-            (git::ahead(&dir, &w.base).ok(), git::git(&dir, &["status", "--porcelain"]).ok().map(|s| s.lines().count()))
-        };
+        let git::WorkState { missing, ahead, changes, .. } = Machine::Here.work_state(&w.path, &w.base).await.unwrap_or_default();
         let active = self.store.tasks_in_home(&p.slug, &w.name).await.unwrap_or(0);
         WorktreeInfo { sharing_now: w.sharing.clone().unwrap_or_else(|| p.worktree_sharing.clone()), ahead, changes, active, missing, worktree: w }
     }
@@ -119,15 +110,12 @@ impl Worktrees<'_> {
         let p = self.project(project).await?;
         let kept = self.store.persistent_worktrees(&p.slug).await.map_err(|e| e.to_string())?;
         let mut adoptable = vec![];
-        if let Ok(repo) = git::top(Path::new(&p.path)) {
-            let tasks = self.store.tasks(Some(&p.slug), None, false, 100_000).await.map_err(|e| e.to_string())?;
-            let own: Vec<PathBuf> = tasks.iter().filter_map(|t| t.worktree.as_ref().map(|w| PathBuf::from(&w.0.path))).collect();
-            for (path, branch) in git::worktrees(&repo).unwrap_or_default().into_iter().skip(1) {
-                let Some(branch) = branch else { continue };
-                if kept.iter().any(|w| same(Path::new(&w.path), &path)) || own.iter().any(|o| same(o, &path)) || !path.is_dir() {
-                    continue;
-                }
-                adoptable.push(Adoptable { path: path.display().to_string(), branch });
+        let tasks = self.store.tasks(Some(&p.slug), None, false, 100_000).await.map_err(|e| e.to_string())?;
+        let known = kept.iter().map(|w| PathBuf::from(&w.path)).chain(tasks.iter().filter_map(|t| t.worktree.as_ref().map(|w| PathBuf::from(&w.0.path)))).collect();
+        // Not a repository: none.
+        for f in Machine::Here.worktrees(Path::new(&p.path), known).await.unwrap_or_default() {
+            if let (Some(branch), false) = (f.branch, f.known) {
+                adoptable.push(Adoptable { path: f.path.display().to_string(), branch });
             }
         }
         let mut out = vec![];
@@ -154,29 +142,21 @@ impl Worktrees<'_> {
         if self.store.persistent_worktree(&p.slug, &name).await.map_err(|e| e.to_string())?.is_some() {
             return Err(format!("{} has a persistent worktree {name} already", p.slug));
         }
-        let repo = git::top(Path::new(&p.path)).map_err(|_| format!("{} isn't a git repository", p.path))?;
         let base = match a.base.filter(|b| !b.trim().is_empty()) {
             Some(b) => b,
-            None => git::current_branch(&repo)?,
+            None => Machine::Here.branch(Path::new(&p.path)).await?,
         };
         let (path, branch, adopted) = match a.path.filter(|x| !x.trim().is_empty()) {
             Some(path) => {
-                let found = git::worktrees(&repo)?.into_iter().skip(1).find(|(w, _)| same(w, Path::new(&path)));
-                let Some((w, branch)) = found else { return Err(format!("{path} isn't a worktree of {}", p.path)) };
+                let found = Machine::Here.worktrees(Path::new(&p.path), vec![PathBuf::from(&path)]).await?.into_iter().find(|f| f.known);
+                let Some(git::Found { path: w, branch, .. }) = found else { return Err(format!("{path} isn't a worktree of {}", p.path)) };
                 let branch = branch.ok_or_else(|| format!("{path} isn't on a branch (detached)"))?;
                 (w, branch, true)
             }
             None => {
                 let branch = a.branch.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| name.clone());
-                if git::checkout_of(&repo, &branch)?.is_some() {
-                    return Err(format!("{branch} is checked out already: adopt that worktree instead"));
-                }
                 let path = self.dir(&p, &name);
-                if p.worktrees == "repo" {
-                    git::exclude_worktrees(&repo);
-                }
-                let (r, d, b, bs) = (repo.clone(), path.clone(), branch.clone(), base.clone());
-                tokio::task::spawn_blocking(move || git::add_on(&r, &d, &b, &bs)).await.map_err(|e| e.to_string())??;
+                Machine::Here.add_worktree(git::Add { project: (&p.path).into(), path: path.clone(), branch: branch.clone(), base: base.clone(), reuse: true, in_repo: p.worktrees == "repo" }).await?;
                 (path, branch, false)
             }
         };
@@ -200,12 +180,12 @@ impl Worktrees<'_> {
     /// Its branch's changes against its base (committed and not), or only the files.
     pub async fn diff(&self, project: &str, name: &str, stat: bool) -> Result<String, String> {
         let w = self.get(project, name).await?;
-        git::diff(Path::new(&w.path), &w.base, stat)
+        Machine::Here.diff(&w.path, &w.base, stat).await
     }
 
     pub async fn status(&self, project: &str, name: &str) -> Result<String, String> {
         let w = self.get(project, name).await?;
-        git::status(Path::new(&w.path))
+        Machine::Here.status(&w.path).await
     }
 
     pub async fn tasks(&self, project: &str, name: &str) -> Result<Vec<Task>, String> {
@@ -216,10 +196,8 @@ impl Worktrees<'_> {
     pub async fn merge(&self, project: &str, name: &str, strategy: Strategy, message: Option<String>) -> Result<String, String> {
         let p = self.project(project).await?;
         let w = self.get(project, name).await?;
-        let repo = git::top(Path::new(&p.path))?;
         let message = message.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| format!("Merge {} ({name})", w.branch));
-        let (dir, branch, base) = (PathBuf::from(&w.path), w.branch.clone(), w.base.clone());
-        let r = tokio::task::spawn_blocking(move || git::merge(&repo, &dir, &branch, &base, strategy, &message)).await.map_err(|e| e.to_string())??;
+        let r = Machine::Here.merge(git::Merge { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), strategy, message }).await?;
         Ok(match r {
             Merged::Done { commit } => format!("merged {} into {} ({commit})", w.branch, w.base),
             Merged::Nothing => format!("nothing to merge: {} has no commits beyond {}", w.branch, w.base),
@@ -240,12 +218,10 @@ impl Worktrees<'_> {
         }
         let gone = if w.adopted && !delete {
             format!("forgot {name} (its folder {} and branch {} stay)", w.path, w.branch)
-        } else if !Path::new(&w.path).is_dir() {
+        } else if Machine::Here.work_state(&w.path, &w.base).await?.missing {
             format!("forgot {name} (its folder was gone already)")
         } else {
-            let repo = git::top(Path::new(&p.path))?;
-            let (dir, branch, base) = (PathBuf::from(&w.path), w.branch.clone(), w.base.clone());
-            tokio::task::spawn_blocking(move || git::remove(&repo, &dir, &branch, &base, force)).await.map_err(|e| e.to_string())??;
+            Machine::Here.remove_worktree(git::Remove { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), discard: force }).await?;
             format!("removed {name}: {} and its branch {}", w.path, w.branch)
         };
         self.store.remove_persistent_worktree(project, name).await.map_err(|e| e.to_string())?;

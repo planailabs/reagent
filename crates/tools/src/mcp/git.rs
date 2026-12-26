@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use reagent_machine::Machine;
 use reagent_store::Worktree;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::service::RequestContext;
@@ -62,7 +63,6 @@ impl GitTools {
         if let Some(w) = &t.worktree {
             return Err(format!("you're already in a worktree ({} on {})", w.0.path, w.0.branch));
         }
-        let repo = git::top(Path::new(&p.path)).map_err(|_| format!("{} isn't a git repository", p.path))?;
         let home = match &t.home {
             Some(n) => Some(self.0.worktrees().get(&p.slug, n).await?),
             None => None,
@@ -71,14 +71,11 @@ impl GitTools {
             (Some(b), Some(h)) if b != h.branch => return Err(format!("you work in the persistent worktree {} ({}): your worktree branches from {} and merges back into it, not {b}", h.name, h.path, h.branch)),
             (_, Some(h)) => h.branch.clone(),
             (Some(b), None) => b,
-            (None, None) => git::current_branch(&repo)?,
+            (None, None) => Machine::Here.branch(Path::new(&p.path)).await?,
         };
         let branch = a.branch.unwrap_or_else(|| git::branch_for(&t.title, &t.id));
         let path = self.0.worktree_dir(&p, &branch);
-        if p.worktrees == "repo" {
-            git::exclude_worktrees(&repo);
-        }
-        git::add(&repo, &path, &branch, &base)?;
+        Machine::Here.add_worktree(git::Add { project: (&p.path).into(), path: path.clone(), branch: branch.clone(), base: base.clone(), reuse: false, in_repo: p.worktrees == "repo" }).await?;
         let w = Worktree { path: path.display().to_string(), branch: branch.clone(), base: base.clone() };
         self.0.store.set_cwd(&t.id, &w.path, Some(&w)).await.map_err(|e| e.to_string())?;
         Ok(format!("worktree {} on branch {branch} (from {base}); your working directory is there now. Commit as you go; git.worktree_merge brings it back.", w.path))
@@ -88,15 +85,15 @@ impl GitTools {
     async fn worktree_status(&self, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, _) = caller(&self.0, &ctx).await?;
         let w = worktree(&t)?;
-        let dir = Path::new(&w.path);
-        Ok(format!("{} (from {}), {} commit(s) ahead\n{}", w.branch, w.base, git::ahead(dir, &w.base)?, git::status(dir)?))
+        let (_, ahead) = Machine::Here.work_state(&w.path, &w.base).await?.work()?;
+        Ok(format!("{} (from {}), {ahead} commit(s) ahead\n{}", w.branch, w.base, Machine::Here.status(&w.path).await?))
     }
 
     #[tool(description = "What your worktree changed against its base (committed and not), or only the files (stat).")]
     async fn worktree_diff(&self, Parameters(a): Parameters<Diff>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, _) = caller(&self.0, &ctx).await?;
         let w = worktree(&t)?;
-        let d = git::diff(Path::new(&w.path), &w.base, a.stat)?;
+        let d = Machine::Here.diff(&w.path, &w.base, a.stat).await?;
         Ok(if d.trim().is_empty() { "no changes".into() } else { d })
     }
 
@@ -104,22 +101,22 @@ impl GitTools {
     async fn worktree_merge(&self, Parameters(a): Parameters<Merge>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
         let w = worktree(&t)?;
-        let (dir, repo) = (Path::new(&w.path), git::top(Path::new(&p.path))?);
         let strategy = a.strategy.unwrap_or(Strategy::Merge);
         let message = a.message.unwrap_or_else(|| format!("{} (reagent task {})", t.title, &t.id[..8]));
-        if !git::clean(dir)? {
+        let state = Machine::Here.work_state(&w.path, &w.base).await?;
+        let (changes, ahead) = state.work()?;
+        if changes > 0 {
             return Err("the worktree has uncommitted changes: commit them first".into());
         }
-        let ahead = git::ahead(dir, &w.base)?;
         if ahead == 0 {
             return Ok(format!("nothing to merge: {} has no commits beyond {}", w.branch, w.base));
         }
-        let mut summary = json!({"branch": w.branch, "base": w.base, "strategy": strategy, "message": message, "ahead": ahead, "stat": git::diff(dir, &w.base, true).unwrap_or_default()});
+        let mut summary = json!({"branch": w.branch, "base": w.base, "strategy": strategy, "message": message, "ahead": ahead, "stat": Machine::Here.diff(&w.path, &w.base, true).await.unwrap_or_default()});
         let mut reviewed = String::new();
         let mut ask = p.merge == "approve";
         if p.merge == "review" {
-            let head = git::git(dir, &["rev-parse", "HEAD"])?;
-            match crate::review::merge(&self.0, &t, &p, &w, head.trim(), &message).await? {
+            let head = state.head.ok_or("the worktree has no commit")?;
+            match crate::review::merge(&self.0, &t, &p, &w, &head, &message).await? {
                 Review::Approved(why) => reviewed = format!("\n\nThe reviewer approved it:\n{why}"),
                 Review::Rejected(why) => {
                     return Ok(format!(
@@ -138,13 +135,12 @@ impl GitTools {
                 MergeAnswer::Reject(why) => return Ok(format!("not merged: the person sent it back: {why}")),
             }
         }
-        let (dir, base, branch) = (dir.to_path_buf(), w.base.clone(), w.branch.clone());
         // Under the project's merge locks, held by this task's tree (what it holds already counts).
         let holder = crate::locks::holder_of(&self.0, &t).await;
         let taken = crate::locks::for_merge(&self.0, &p, &holder).await?;
-        let r = tokio::task::spawn_blocking(move || git::merge(&repo, &dir, &branch, &base, strategy, &message)).await.map_err(|e| e.to_string());
+        let r = Machine::Here.merge(git::Merge { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), strategy, message }).await;
         crate::locks::release(&self.0, &holder, &taken).await;
-        Ok(match r?? {
+        Ok(match r? {
             Merged::Done { commit } => format!("merged {} into {} ({commit}). The worktree stays until git.worktree_drop.{reviewed}", w.branch, w.base),
             Merged::Nothing => "nothing to merge".into(),
             Merged::Conflicts { files } => format!("conflicts in: {}. Nothing was changed in {}. Resolve them in your worktree (git merge {} there, fix, commit), then merge again.", files.join(", "), w.base, w.base),
@@ -155,8 +151,7 @@ impl GitTools {
     async fn worktree_drop(&self, Parameters(a): Parameters<Drop>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
         let w = worktree(&t)?;
-        let repo = git::top(Path::new(&p.path))?;
-        git::remove(&repo, Path::new(&w.path), &w.branch, &w.base, a.discard)?;
+        Machine::Here.remove_worktree(git::Remove { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), discard: a.discard }).await?;
         let back = match &t.home {
             Some(n) => self.0.worktrees().get(&p.slug, n).await.map(|h| h.path).unwrap_or_else(|_| p.path.clone()),
             None => p.path.clone(),

@@ -1565,7 +1565,7 @@ impl App {
         }
         // Work left in its worktree: it's asked to commit and merge before it's done.
         if kind == "done"
-            && let Some(nudge) = self.worktree_nudge(t)
+            && let Some(nudge) = self.worktree_nudge(t).await
         {
             tracing::info!(task = %t.id, "ended with work left in its worktree: nudged");
             let _ = self.message(&t.id, &nudge).await;
@@ -1595,19 +1595,15 @@ impl App {
     /// What to tell a task that ended with uncommitted changes or unmerged
     /// commits in its own worktree; once per state of it (ending again
     /// without a change is taken as its answer).
-    fn worktree_nudge(&self, t: &Task) -> Option<String> {
+    async fn worktree_nudge(&self, t: &Task) -> Option<String> {
         let w = &t.worktree.as_ref()?.0;
-        let dir = Path::new(&w.path);
-        if !dir.is_dir() {
-            return None;
-        }
-        let changed = crate::git::git(dir, &["status", "--porcelain"]).ok()?.lines().count();
-        let ahead = crate::git::ahead(dir, &w.base).ok()?;
+        let state = reagent_machine::Machine::Here.work_state(&w.path, &w.base).await.ok()?;
+        let (changed, ahead) = state.work().ok()?;
         if changed == 0 && ahead == 0 {
             return None;
         }
-        let head = crate::git::git(dir, &["rev-parse", "HEAD"]).ok()?;
-        if !self.notified.lock().unwrap().insert((t.id.clone(), format!("worktree:{}:{changed}:{ahead}", head.trim()))) {
+        let head = state.head?;
+        if !self.notified.lock().unwrap().insert((t.id.clone(), format!("worktree:{}:{changed}:{ahead}", head))) {
             return None;
         }
         let what = match (changed, ahead) {

@@ -1339,12 +1339,12 @@ async fn evaluations(s: S, _: Who, r: TaskRef) -> R {
 async fn diff(s: S, _: Who, r: TaskRef) -> R {
     let t = s.w.app.task(&r.task).await?;
     let w = t.worktree.map(|w| w.0).ok_or_else(|| E(StatusCode::NOT_FOUND, "it doesn't work in a worktree".into()))?;
-    let dir = std::path::Path::new(&w.path);
+    let m = reagent_machine::Machine::Here;
     Ok(Json(json!({
         "branch": w.branch, "base": w.base, "path": w.path,
-        "stat": reagent_tools::git::diff(dir, &w.base, true)?,
-        "diff": reagent_tools::git::diff(dir, &w.base, false)?,
-        "status": reagent_tools::git::status(dir)?,
+        "stat": m.diff(&w.path, &w.base, true).await?,
+        "diff": m.diff(&w.path, &w.base, false).await?,
+        "status": m.status(&w.path).await?,
     })))
 }
 

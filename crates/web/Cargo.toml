@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+reagent-machine.workspace = true
 reagent-store.workspace = true
 reagent-supervisor.workspace = true
 reagent-tools.workspace = true

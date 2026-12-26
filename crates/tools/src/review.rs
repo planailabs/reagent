@@ -5,8 +5,8 @@
 //! are its memory: a call run again after a restart finds the review it
 //! started, and the previous rejection is handed to the next review.
 
-use std::path::Path;
 
+use reagent_machine::Machine;
 use reagent_store::{Project, Task, Worktree};
 
 use crate::app::{App, StartTask};
@@ -64,10 +64,12 @@ pub async fn merge(app: &App, t: &Task, p: &Project, w: &Worktree, head: &str, m
         None => {
             // ponytail: no cap on rejections in a row; the task's budget bounds the back and forth.
             let earlier = reviews.last().filter(|r| matches!(of(r), Some(Review::Rejected(_)))).and_then(|r| r.report.clone());
+            let log = Machine::Here.log(&w.path, &w.base).await.unwrap_or_default();
+            let stat = Machine::Here.diff(&w.path, &w.base, true).await.unwrap_or_default();
             app.start_task(StartTask {
                 project: p.slug.clone(),
                 title: format!("Review: {}", t.name()),
-                prompt: prompt(t, w, head, message, earlier.as_deref()) + &extensions(app, p).await,
+                prompt: prompt(t, w, head, message, earlier.as_deref(), &log, &stat) + &extensions(app, p).await,
                 profile: Some(profile),
                 parent: Some(t.id.clone()),
                 origin: Some(origin),
@@ -102,10 +104,7 @@ async fn extensions(app: &App, p: &Project) -> String {
     s
 }
 
-fn prompt(t: &Task, w: &Worktree, head: &str, message: &str, earlier: Option<&str>) -> String {
-    let dir = Path::new(&w.path);
-    let log = crate::git::git(dir, &["log", "--format=%h %s", &format!("{}..HEAD", w.base)]).unwrap_or_default();
-    let stat = crate::git::diff(dir, &w.base, true).unwrap_or_default();
+fn prompt(t: &Task, w: &Worktree, head: &str, message: &str, earlier: Option<&str>, log: &str, stat: &str) -> String {
     let reports = t.report.as_deref().map(|r| format!("\n\nIts report so far:\n{r}")).unwrap_or_default();
     let earlier = earlier.map(|e| format!("\n\nYour previous review sent it back:\n{e}\nCheck that it was dealt with.")).unwrap_or_default();
     format!(

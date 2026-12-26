@@ -5,7 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let out = Command::new("git").arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").output().map_err(|e| format!("git: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -18,7 +21,7 @@ pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 /// `git` for the commits reagent makes itself (merges, squashes, rebases):
 /// as reagent when git has no identity there (a fresh machine's user), so a
 /// merge doesn't fail on "Please tell me who you are".
-pub(crate) fn git_commit(dir: &Path, args: &[&str]) -> Result<String, String> {
+pub fn git_commit(dir: &Path, args: &[&str]) -> Result<String, String> {
     if git(dir, &["config", "user.email"]).is_ok_and(|e| !e.trim().is_empty()) {
         return git(dir, args);
     }
@@ -146,7 +149,8 @@ pub enum Strategy {
     Rebase,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Merged {
     Done { commit: String },
     /// Nothing to merge.
@@ -226,11 +230,174 @@ pub fn remove(repo: &Path, wt: &Path, branch: &str, base: &str, discard: bool) -
     git(repo, &["branch", "-D", branch]).map(|_| ())
 }
 
+/// Something asked of a repository, where the checkout is. `project` is the project's folder.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitOp {
+    /// The branch the project folder is on.
+    Branch { project: PathBuf },
+    Add(Add),
+    /// The worktrees git has besides the project folder; `known` marks those among these paths.
+    Worktrees { project: PathBuf, known: Vec<PathBuf> },
+    State { dir: PathBuf, base: String },
+    Status { dir: PathBuf },
+    Diff { dir: PathBuf, base: String, stat: bool },
+    /// The commits `base` hasn't, a line each.
+    Log { dir: PathBuf, base: String },
+    Merge(Merge),
+    Remove(Remove),
+}
+
+/// A worktree to make.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Add {
+    pub project: PathBuf,
+    pub path: PathBuf,
+    pub branch: String,
+    pub base: String,
+    /// The branch may be there already (checked out nowhere); else it must be new.
+    pub reuse: bool,
+    /// It goes into the repository's `.worktrees/`, which git's status should leave out.
+    pub in_repo: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Merge {
+    pub project: PathBuf,
+    pub dir: PathBuf,
+    pub branch: String,
+    pub base: String,
+    pub strategy: Strategy,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Remove {
+    pub project: PathBuf,
+    pub dir: PathBuf,
+    pub branch: String,
+    pub base: String,
+    pub discard: bool,
+}
+
+/// A worktree git has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Found {
+    pub path: PathBuf,
+    /// None: detached.
+    pub branch: Option<String>,
+    pub known: bool,
+}
+
+/// What's in a worktree and not in its base.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WorkState {
+    /// Its folder is gone.
+    pub missing: bool,
+    /// Commits the base hasn't (none: git couldn't say, see `error`).
+    pub ahead: Option<usize>,
+    /// Uncommitted and untracked files.
+    pub changes: Option<usize>,
+    pub head: Option<String>,
+    pub error: Option<String>,
+}
+
+impl WorkState {
+    /// Uncommitted files and commits ahead, or why they aren't known.
+    pub fn work(&self) -> Result<(usize, usize), String> {
+        match (self.changes, self.ahead) {
+            (Some(c), Some(a)) => Ok((c, a)),
+            _ if self.missing => Err("the worktree's folder is gone".into()),
+            _ => Err(self.error.clone().unwrap_or_else(|| "git couldn't read the worktree".into())),
+        }
+    }
+}
+
+fn work_state(dir: &Path, base: &str) -> WorkState {
+    if !dir.is_dir() {
+        return WorkState { missing: true, ..Default::default() };
+    }
+    let mut error = None;
+    let mut keep = |e: String| error = Some(e);
+    let changes = git(dir, &["status", "--porcelain"]).map(|s| s.lines().count()).map_err(&mut keep).ok();
+    let ahead = ahead(dir, base).map_err(&mut keep).ok();
+    let head = git(dir, &["rev-parse", "HEAD"]).map(|h| h.trim().to_string()).map_err(&mut keep).ok();
+    WorkState { missing: false, ahead, changes, head, error }
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
+}
+
+fn repo(project: &Path) -> Result<PathBuf, String> {
+    top(project).map_err(|_| format!("{} isn't a git repository", project.display()))
+}
+
+/// Does it, here.
+pub fn run(op: &GitOp) -> Result<Value, String> {
+    Ok(match op {
+        GitOp::Branch { project } => json!(current_branch(&repo(project)?)?),
+        GitOp::Add(a) => {
+            let repo = repo(&a.project)?;
+            if a.reuse && checkout_of(&repo, &a.branch)?.is_some() {
+                return Err(format!("{} is checked out already: adopt that worktree instead", a.branch));
+            }
+            if a.in_repo {
+                exclude_worktrees(&repo);
+            }
+            if a.reuse { add_on(&repo, &a.path, &a.branch, &a.base)? } else { add(&repo, &a.path, &a.branch, &a.base)? }
+            json!(null)
+        }
+        GitOp::Worktrees { project, known } => {
+            let all = worktrees(&repo(project)?)?.into_iter().skip(1).filter(|(path, _)| path.is_dir());
+            json!(all.map(|(path, branch)| Found { known: known.iter().any(|k| same(k, &path)), path, branch }).collect::<Vec<_>>())
+        }
+        GitOp::State { dir, base } => json!(work_state(dir, base)),
+        GitOp::Status { dir } => json!(status(dir)?),
+        GitOp::Diff { dir, base, stat } => json!(diff(dir, base, *stat)?),
+        GitOp::Log { dir, base } => json!(git(dir, &["log", "--format=%h %s", &format!("{base}..HEAD")])?),
+        GitOp::Merge(m) => json!(merge(&repo(&m.project)?, &m.dir, &m.branch, &m.base, m.strategy, &m.message)?),
+        GitOp::Remove(r) => json!(remove(&repo(&r.project)?, &r.dir, &r.branch, &r.base, r.discard)?),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn repo() -> tempfile::TempDir {
+    /// As another machine would get it, and answer: through JSON.
+    fn ask(op: GitOp) -> Result<Value, String> {
+        run(&serde_json::from_value(json!(op)).unwrap())
+    }
+
+    #[test]
+    fn a_worktree_s_life_as_operations() {
+        let r = repo_with_a_commit();
+        let project = r.path().to_path_buf();
+        let dir = project.join(".worktrees/fix");
+        let base: String = serde_json::from_value(ask(GitOp::Branch { project: project.clone() }).unwrap()).unwrap();
+        let new = Add { project: project.clone(), path: dir.clone(), branch: "fix".into(), base: base.clone(), reuse: false, in_repo: true };
+        ask(GitOp::Add(new.clone())).unwrap();
+        assert!(clean(&project).unwrap(), ".worktrees is left out of the status");
+        assert!(ask(GitOp::Add(Add { reuse: true, path: project.join("x"), ..new })).unwrap_err().contains("adopt that worktree"));
+        commit(&dir, "b.txt", "new\n");
+        std::fs::write(dir.join("stray"), "").unwrap();
+        let state = |dir: &Path, base: &str| serde_json::from_value::<WorkState>(ask(GitOp::State { dir: dir.into(), base: base.into() }).unwrap()).unwrap();
+        assert_eq!(state(&dir, &base).work(), Ok((1, 1)));
+        assert!(state(&dir, "gone").work().unwrap_err().contains("gone"), "why it isn't known");
+        assert!(state(&project.join("nowhere"), &base).missing);
+        std::fs::remove_file(dir.join("stray")).unwrap();
+        let found = ask(GitOp::Worktrees { project: project.clone(), known: vec![dir.join("../fix")] }).unwrap();
+        assert_eq!((found[0]["branch"].as_str(), found[0]["known"].as_bool(), found.as_array().unwrap().len()), (Some("fix"), Some(true), 1));
+        let m = Merge { project: project.clone(), dir: dir.clone(), branch: "fix".into(), base: base.clone(), strategy: Strategy::Merge, message: "m".into() };
+        assert!(matches!(serde_json::from_value(ask(GitOp::Merge(m.clone())).unwrap()).unwrap(), Merged::Done { .. }));
+        assert_eq!(serde_json::from_value::<Merged>(ask(GitOp::Merge(m)).unwrap()).unwrap(), Merged::Nothing);
+        ask(GitOp::Remove(Remove { project: project.clone(), dir: dir.clone(), branch: "fix".into(), base, discard: false })).unwrap();
+        assert!(!dir.exists());
+        assert!(ask(GitOp::Branch { project: std::env::temp_dir() }).unwrap_err().contains("isn't a git repository"));
+    }
+
+    fn repo_with_a_commit() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
         git(r, &["init", "-q", "-b", "main"]).unwrap();
@@ -252,7 +419,7 @@ mod tests {
 
     #[test]
     fn a_worktree_is_made_merged_and_dropped() {
-        let r = repo();
+        let r = repo_with_a_commit();
         let wt = r.path().join("wt/fix");
         let branch = branch_for("Fix the Login!", "abcdef123");
         assert_eq!(branch, "reagent/fix-the-login-abcdef");
@@ -278,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_branch_off_a_persistent_worktree_merges_into_it() {
-        let r = repo();
+        let r = repo_with_a_commit();
         git(r.path(), &["branch", "next"]).unwrap();
         let home = r.path().join("wt/next");
         add_on(r.path(), &home, "next", "main").unwrap();
@@ -295,7 +462,7 @@ mod tests {
 
     #[test]
     fn conflicts_are_aborted_and_named() {
-        let r = repo();
+        let r = repo_with_a_commit();
         let wt = r.path().join("wt/c");
         add(r.path(), &wt, "reagent/c", "main").unwrap();
         commit(&wt, "a.txt", "theirs\n");
@@ -308,7 +475,7 @@ mod tests {
 
     #[test]
     fn squash_and_a_base_checked_out_nowhere() {
-        let r = repo();
+        let r = repo_with_a_commit();
         git(r.path(), &["branch", "dev"]).unwrap();
         let wt = r.path().join("wt/s");
         add(r.path(), &wt, "reagent/s", "dev").unwrap();

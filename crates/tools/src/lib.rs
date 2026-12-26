@@ -3,7 +3,6 @@
 
 pub mod config;
 pub mod evaluator;
-pub mod git;
 pub mod memory;
 pub mod plugins;
 pub mod policy;
@@ -28,4 +27,4 @@ pub mod sweeper;
 pub mod templates;
 pub mod triggers;
 
-pub use reagent_machine::edit;
+pub use reagent_machine::{edit, git};
