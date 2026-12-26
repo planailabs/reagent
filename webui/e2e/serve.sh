@@ -11,12 +11,17 @@ tmp="$root/target/tmp/e2e"
 rm -rf "$tmp"
 mkdir -p "$tmp/data" "$tmp/project"
 cargo build -q -p reagent --manifest-path "$root/Cargo.toml"
-node "$here/mock-llm.mjs" 8791 &
+# Other ports (when something else has these): REAGENT_E2E_PORT, REAGENT_E2E_MOCK_PORT.
+port="${REAGENT_E2E_PORT:-8790}" mock_port="${REAGENT_E2E_MOCK_PORT:-8791}"
+node "$here/mock-llm.mjs" "$mock_port" &
 mock=$!
+# Something else on its port would answer instead, and every task fail.
+sleep 0.5
+kill -0 "$mock" 2>/dev/null || { echo "the scripted model didn't start: is port $mock_port taken? (REAGENT_E2E_MOCK_PORT picks another)" >&2; exit 1; }
 cat > "$tmp/data/reagent.hcl" <<HCL
-listen = "127.0.0.1:8790"
+listen = "127.0.0.1:$port"
 provider "mock" {
-  base_url = "http://127.0.0.1:8791/v1"
+  base_url = "http://127.0.0.1:$mock_port/v1"
 }
 profile "default" {
   provider = "mock"

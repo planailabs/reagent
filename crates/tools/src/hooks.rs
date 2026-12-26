@@ -243,6 +243,8 @@ impl HookTools {
         let Ok(t) = self.0.task_of_agent(&q.agent.id).await else {
             return Ok(json!({"decision": "allow"}).to_string());
         };
+        // The messages so far are in this call: only later ones wake a sleep.
+        self.0.forget_waker(&t.id);
         // Over budget: paused before this call (and the person hears it).
         self.0.check_budget(&t).await;
         let parts = context_parts(&self.0, &t).await;

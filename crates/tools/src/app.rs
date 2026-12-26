@@ -169,7 +169,7 @@ pub struct App {
     /// Warnings for calls let run (static checks set to warn), by call id: added to their results.
     pub call_notes: Mutex<HashMap<String, String>>,
     /// What wakes a task's shell.sleep: a message to it.
-    // ponytail: one entry per task that ever slept, never removed; small.
+    // ponytail: one entry per task messaged since its last model call; small.
     wakers: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// Tasks whose queued messages a worker is delivering.
     delivering: Mutex<std::collections::HashSet<String>>,
@@ -948,6 +948,11 @@ impl App {
         t.agent.as_deref().ok_or("the task has no agent (it didn't start)")?.parse().map_err(|e| format!("{e}"))
     }
 
+    /// What woke it before is over: its messages are in the model call now made.
+    pub fn forget_waker(&self, id: &str) {
+        self.wakers.lock().unwrap().remove(id);
+    }
+
     /// A message to a task (it reads it before its next model call; a
     /// finished one goes on with it).
     /// What a sleeping task waits on besides the time.
@@ -972,9 +977,8 @@ impl App {
         if t.state == "cancelled" {
             return Err(format!("{} is cancelled", t.name()));
         }
-        if let Some(w) = self.wakers.lock().unwrap().get(id) {
-            w.notify_waiters();
-        }
+        // Kept when nothing sleeps yet: a sleep the model is just asking for ends at once.
+        self.waker(id).notify_one();
         // Not started yet: it reads it with its prompt.
         if t.state == "queued" {
             self.store.set_prompt(id, &format!("{}\n\n[a message that came while it was queued] {text}", t.prompt.trim_end())).await.map_err(|e| e.to_string())?;

@@ -1476,7 +1476,7 @@ impl Store {
     /// another holder has in the way, or the ones newly taken (what it held
     /// already isn't). A shared one it holds becomes exclusive when asked.
     pub async fn take_locks(&self, holder: &str, want: &[(String, String, bool)]) -> R<Result<Vec<(String, String, bool)>, Vec<Lock>>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with(IMMEDIATE).await?;
         let mut busy = vec![];
         for (project, name, shared) in want {
             let others: Vec<Lock> = sqlx::query_as("select * from locks where project = $1 and name = $2 and holder != $3").bind(project).bind(name).bind(holder).fetch_all(&mut *tx).await?;

@@ -361,3 +361,24 @@ async fn locks_are_taken_all_or_none_shared_or_exclusive() {
     assert_eq!(s.release_transient_locks().await.unwrap(), 1);
     assert_eq!(s.release_holder("task:a").await.unwrap(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locks_are_taken_while_others_write() {
+    let d = tempfile::tempdir().unwrap();
+    let s = std::sync::Arc::new(Store::open(&d.path().join("reagent.db")).await.unwrap());
+    let all: Vec<_> = (0..200)
+        .map(|n| {
+            let s = s.clone();
+            tokio::spawn(async move {
+                // Looks, then writes: another writer in between must not make it fail.
+                let took = s.take_locks(&format!("task:{n}"), &[("site".into(), format!("l{n}"), false)]).await;
+                s.set_setting("x", &n.to_string()).await.unwrap();
+                took.map(|r| r.is_ok())
+            })
+        })
+        .collect();
+    for t in all {
+        assert!(t.await.unwrap().unwrap());
+    }
+    assert_eq!(s.locks(None).await.unwrap().len(), 200);
+}

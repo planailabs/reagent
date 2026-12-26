@@ -569,6 +569,30 @@ async fn a_task_sleeps_and_a_message_wakes_it() {
     r.done(&t.id).await;
 }
 
+#[tokio::test]
+async fn a_message_while_the_model_decides_to_sleep_wakes_it_too() {
+    let r = start().await;
+    // Its answer (sleep) is held until the task Gate asks: the message comes before the sleep.
+    r.push_after("Nap", "Gate", 1, |_| call("c1", "shell.sleep", json!({"duration": "1h"})));
+    r.push("Nap", |b| {
+        assert!(last_result(b).starts_with("woken by a message after") && all_text(b).contains("wake up"), "{}", last_result(b));
+        // What woke it doesn't wake the next one.
+        call("c2", "shell.sleep", json!({"duration": "1s"}))
+    });
+    r.push("Nap", |b| {
+        assert_eq!(last_result(b), "slept 1s");
+        text("up")
+    });
+    r.push("Gate", |_| text("open"));
+    let t = r.start_task("Nap", "x").await;
+    while r.requests("Nap").is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    r.run.app.message(&t.id, "wake up").await.unwrap();
+    r.start_task("Gate", "x").await;
+    r.done(&t.id).await;
+}
+
 fn tool_names(body: &serde_json::Value) -> Vec<String> {
     body["tools"].as_array().map(|t| t.iter().map(|t| t["function"]["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default()
 }
