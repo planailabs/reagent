@@ -33,11 +33,23 @@ pub struct Hello {
     pub version: String,
     pub os: String,
     pub arch: String,
+    /// This run of it: what it remembers of earlier requests goes with it.
+    pub run: String,
+    /// Where worktrees go there.
+    pub worktrees: std::path::PathBuf,
 }
 
 impl Hello {
-    pub fn here() -> Hello {
-        Hello { protocol: PROTOCOL, version: env!("CARGO_PKG_VERSION").into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() }
+    /// This process's (`host`: the machine it serves; none: the server, asking).
+    pub fn of(host: Option<&Host>) -> Hello {
+        Hello {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").into(),
+            os: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+            run: host.map(|h| h.run.clone()).unwrap_or_default(),
+            worktrees: host.map(|h| h.worktrees()).unwrap_or_default(),
+        }
     }
 }
 
@@ -60,6 +72,46 @@ pub enum Ask {
     Output { job: String, lines: Lines },
     Tail { job: String, n: usize },
     Scratchpad(String),
+    /// Files for a task, into its scratchpad.
+    Put(Put),
+    /// The folders registered there.
+    Folders,
+}
+
+/// A folder of files (a skill's) for a task: made in its scratchpad as `name`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Put {
+    pub task: String,
+    pub name: String,
+    pub files: Vec<PutFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PutFile {
+    /// Relative to the folder.
+    pub path: String,
+    /// Base64.
+    pub data: String,
+    pub executable: bool,
+}
+
+/// A folder the machine's owner registered, and the project they said it's of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub path: std::path::PathBuf,
+    pub project: Option<String>,
+}
+
+impl Ask {
+    /// Doing it twice isn't doing it once (a command has a key of its own).
+    pub fn changes(&self) -> bool {
+        match self {
+            Ask::File(c) => c.op.writes(),
+            Ask::Git(op) => matches!(op, git::GitOp::Add(_) | git::GitOp::Merge(_) | git::GitOp::Remove(_)),
+            Ask::Terminal(_) => true,
+            _ => false,
+        }
+    }
 }
 
 pub struct Remote {
@@ -76,13 +128,13 @@ pub struct Remote {
 #[derive(Default)]
 struct Dials(Mutex<HashMap<String, oneshot::Sender<Stream>>>);
 
-const GONE: &str = "the machine went away";
+pub const GONE: &str = "the machine went away";
 
 impl Remote {
     /// Greets the machine on `s`; another protocol is refused, both sides told which is older.
     pub async fn greet(name: &str, s: Stream, stop: CancellationToken) -> Result<Arc<Remote>, String> {
         let rpc = Rpc::new(s, None, GONE);
-        let mine = Hello::here();
+        let mine = Hello::of(None);
         let said = tokio::time::timeout(PATIENCE, rpc.call(json!({"ask": Ask::Hello(mine.clone())}))).await.map_err(|_| "it didn't say hello".to_string())??;
         let hello: Hello = serde_json::from_value(said).map_err(|e| format!("its hello: {e}"))?;
         if hello.protocol != mine.protocol {
@@ -97,7 +149,7 @@ impl Remote {
                 let me = me.clone();
                 Box::pin(async move { me.upgrade().ok_or(GONE)?.dial().await })
             });
-            Remote { name: name.into(), hello, rpc, dials: Default::default(), sup: sup::Client::over(connect), stop }
+            Remote { name: name.into(), hello, rpc, dials: Default::default(), sup: sup::Client::over(connect, Some(name)), stop }
         }))
     }
 
@@ -115,7 +167,12 @@ impl Remote {
     }
 
     pub async fn ask<T: DeserializeOwned>(&self, a: Ask) -> Result<T, String> {
-        serde_json::from_value(self.rpc.call(json!({"ask": a})).await?).map_err(|e| format!("an answer of {}: {e}", self.name))
+        self.ask_once(&a, None).await
+    }
+
+    /// With a key: asked again with it (its answer was lost), it isn't done again.
+    pub async fn ask_once<T: DeserializeOwned>(&self, a: &Ask, key: Option<&str>) -> Result<T, String> {
+        serde_json::from_value(self.rpc.call(json!({"ask": a, "key": key})).await?).map_err(|e| format!("an answer of {}: {e}", self.name))
     }
 
     /// A stream to its supervisor.
@@ -167,12 +224,17 @@ pub async fn serve(host: Arc<Host>, s: Stream, dial: Dial) -> Result<(), String>
         let rid = v["rid"].clone();
         let (host, dial, tx) = (host.clone(), dial.clone(), tx.clone());
         let ask = serde_json::from_value::<Ask>(v["ask"].take());
+        let key = v["key"].as_str().map(String::from);
         if let Ok(Ask::Refused(why)) = &ask {
             refused = Some(why.clone());
         }
         tokio::spawn(async move {
             let r = match ask {
-                Ok(a) => answer(&host, &dial, a).await,
+                // This task goes on when the connection is lost: asked again, its answer is there.
+                Ok(a) => match key {
+                    Some(k) => host.answered(&k).get_or_init(|| answer(&host, &dial, a)).await.clone(),
+                    None => answer(&host, &dial, a).await,
+                },
                 Err(e) => Err(format!("this reagent-local doesn't know that request: {e}")),
             };
             let out = match r {
@@ -195,7 +257,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 /// Whether this machine lets it (files are checked where their links lead: `files::run`).
 fn check(a: &Ask, l: &Limits) -> Result<(), String> {
     match a {
-        Ask::Hello(_) | Ask::Refused(_) | Ask::Dial(_) | Ask::File(_) => Ok(()),
+        Ask::Hello(_) | Ask::Refused(_) | Ask::Dial(_) | Ask::File(_) | Ask::Folders => Ok(()),
+        Ask::Put(p) => limits::id(&p.task),
         Ask::Git(op) => op.places().into_iter().try_for_each(|p| l.place(p)),
         Ask::Context(q) => l.place(&q.cwd).and_then(|_| l.place(&q.project)),
         Ask::Skill(dir) => l.place(dir),
@@ -251,7 +314,7 @@ async fn answer(host: &Arc<Host>, dial: &Dial, a: Ask) -> Result<Value, String> 
     let limits = host.limits();
     check(&a, &limits)?;
     Ok(match a {
-        Ask::Hello(_) => json!(Hello::here()),
+        Ask::Hello(_) => json!(Hello::of(Some(host))),
         Ask::Refused(_) => json!(null),
         Ask::Dial(id) => json!(dial(id).await?),
         Ask::File(c) => json!(blocking(move || files::run(&c, &limits)).await?),
@@ -263,6 +326,11 @@ async fn answer(host: &Arc<Host>, dial: &Dial, a: Ask) -> Result<Value, String> 
         Ask::Output { job, lines } => host.output(&job, &lines)?,
         Ask::Tail { job, n } => json!(sup::tail(&host.data, &job, n)),
         Ask::Scratchpad(task) => json!(host.scratchpad(&task)),
+        Ask::Put(p) => {
+            let host = host.clone();
+            json!(blocking(move || host.put(&p)).await??)
+        }
+        Ask::Folders => json!(host.folders()),
     })
 }
 
@@ -301,7 +369,7 @@ mod tests {
         });
         let r = Remote::greet("laptop", Box::new(near), CancellationToken::new()).await.unwrap();
         *cell.lock().unwrap() = Some(r.clone());
-        (r.clone(), Machine::Remote(r), cut)
+        (r.clone(), Machine::elsewhere(r), cut)
     }
 
     #[tokio::test]
@@ -325,6 +393,7 @@ mod tests {
         let e = Exec { task: "t".into(), cmd: "echo hi; exit 4".into(), cwd: dir.display().to_string(), env: vec![], devshell: None, name: None, fg: true, stdin: None, key: "k".into() };
         let j = m.exec(e).await.unwrap();
         let (_, meta) = m.sup().wait(&j.id, 5000).await.unwrap();
+        assert!(j.id.starts_with("laptop:j") && meta.id == j.id, "{}", j.id);
         assert_eq!((meta.exit, m.tail(&j.id, 5).await.as_str()), (Some(4), "hi"));
         assert_eq!(m.output(&j.id, Lines::default()).await.unwrap()["text"][0]["text"], "hi");
         // Cut: who waits is told, and so is who asks after.
@@ -382,7 +451,7 @@ mod tests {
             let (r, mut w) = tokio::io::split(far);
             let mut lines = BufReader::new(r).lines();
             let v: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-            let old = Hello { protocol: 0, version: "0.0.1".into(), ..Hello::here() };
+            let old = Hello { protocol: 0, version: "0.0.1".into(), ..Hello::of(None) };
             w.write_all(format!("{}\n", json!({"rid": v["rid"], "ok": old})).as_bytes()).await.unwrap();
             let v: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
             w.write_all(format!("{}\n", json!({"rid": v["rid"], "ok": null})).as_bytes()).await.unwrap();

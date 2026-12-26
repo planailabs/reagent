@@ -193,6 +193,9 @@ pub async fn make(store: &reagent_store::Store, p: &Project, item: &Item) -> Res
         Item::Task { .. } => Err("a task is started, not made".into()),
         Item::Skill { name, description, body, .. } => {
             crate::triggers::check_name(name).map_err(|_| format!("{name:?}: a skill's name is lowercase letters, digits, - and _"))?;
+            if p.path.is_empty() {
+                return Err(format!("{} has no folder on the server to write a skill to", p.slug));
+            }
             let dir = Path::new(&p.path).join(".agents/skills").join(name);
             if dir.join("SKILL.md").exists() {
                 return Err(format!("the project already has a skill {name} ({})", dir.display()));

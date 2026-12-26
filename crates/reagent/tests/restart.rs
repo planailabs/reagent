@@ -70,7 +70,7 @@ async fn a_task_that_never_got_an_agent_starts_after_a_restart() {
             budget: Default::default(),
             skills: vec![],
             kind: None,
-            home: None,
+            home: None, machine: "server".into(),
             locks: vec![],
         })
         .await

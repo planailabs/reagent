@@ -159,14 +159,14 @@ async fn place(app: &App, t: &Task, p: &Project, tool: &str, cwd: Option<&str>) 
 /// What a task's commands get from here: the project's env, its secrets, who it is
 /// (the machine adds its PATH and the task's scratchpad).
 pub async fn env(app: &App, t: &Task, p: &Project) -> Vec<(String, String)> {
-    let mut e = common_env(app, p).await;
+    let mut e = common_env(app, p, app.gets_secrets(t).await).await;
     e.push(("REAGENT_TASK".into(), t.id.clone()));
     e
 }
 
 /// What the server's own commands of a project get (a trigger's, a service's).
 pub async fn project_env(app: &App, p: &Project) -> Vec<(String, String)> {
-    let mut e = common_env(app, p).await;
+    let mut e = common_env(app, p, true).await;
     // reagent's PATH as it is now: the supervisor may be older (it outlives
     // restarts) and its own PATH stale.
     if let Ok(path) = std::env::var("PATH") {
@@ -175,9 +175,11 @@ pub async fn project_env(app: &App, p: &Project) -> Vec<(String, String)> {
     e
 }
 
-async fn common_env(app: &App, p: &Project) -> Vec<(String, String)> {
+async fn common_env(app: &App, p: &Project, secrets: bool) -> Vec<(String, String)> {
     let mut e: Vec<(String, String)> = p.env.0.iter().map(|(k, v)| (k.clone(), v.as_str().map(String::from).unwrap_or_else(|| v.to_string()))).collect();
     match app.store.secrets_for(&p.slug).await {
+        // Not to another machine unless its checkout says so.
+        Ok(_) if !secrets => {}
         Ok(secrets) => e.extend(secrets.into_iter().map(|s| (s.name, s.value))),
         Err(err) => tracing::error!(project = %p.slug, error = %err, "secrets can't be read: commands run without them"),
     }
@@ -246,7 +248,7 @@ impl ShellTools {
                     (_, Some(s)) => format!("killed by signal {s}"),
                     _ => "ended".into(),
                 };
-                Ok(format!("{how} ({secs:.1}s, job {})\n{}", j.id, output_of(m, &j.id).await))
+                Ok(format!("{how} ({secs:.1}s, job {})\n{}", j.id, output_of(&m, &j.id).await))
             }
             Waited::Backgrounded | Waited::Timeout => {
                 if w == Waited::Timeout {

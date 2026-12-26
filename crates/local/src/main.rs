@@ -28,7 +28,12 @@ enum Cmd {
         insecure: bool,
     },
     /// Let reagent use a folder (default: this one).
-    Add { folder: Option<PathBuf> },
+    Add {
+        folder: Option<PathBuf>,
+        /// The reagent project (its id) this is a checkout of: its tasks can then work here.
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Don't any more.
     Remove { folder: Option<PathBuf> },
     /// The folders reagent may use.
@@ -53,8 +58,8 @@ async fn main() -> anyhow::Result<()> {
     let here = |f: Option<PathBuf>| f.map_or_else(std::env::current_dir, Ok);
     match cli.cmd {
         Cmd::Login { url, token_stdin, insecure } => login(&p, url.trim_end_matches('/'), token_stdin, insecure).await,
-        Cmd::Add { folder } => {
-            let (f, new) = p.add(&here(folder)?)?;
+        Cmd::Add { folder, project } => {
+            let (f, new) = p.add(&here(folder)?, project.as_deref())?;
             println!("{} {}", if new { "registered" } else { "registered already:" }, f.display());
             Ok(())
         }
@@ -67,8 +72,8 @@ async fn main() -> anyhow::Result<()> {
             if c.folder.is_empty() {
                 println!("no folders: `reagent-local add` in one registers it");
             }
-            for f in c.folder.keys() {
-                println!("{f}{}", if expand(f).is_dir() { "" } else { "  (gone)" });
+            for (f, c) in &c.folder {
+                println!("{f}{}{}", c.project.as_deref().map(|p| format!("  (project {p})")).unwrap_or_default(), if expand(f).is_dir() { "" } else { "  (gone)" });
             }
             Ok(())
         }

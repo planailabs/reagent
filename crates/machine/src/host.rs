@@ -2,13 +2,15 @@
 //! commands and terminals tasks run there.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, RwLock};
 
 use reagent_supervisor::{self as sup, JobMeta, PtyArgs, PtyMeta, SpawnArgs};
 use serde::{Deserialize, Serialize};
 
 use crate::devshell::DevShell;
-use crate::limits::Limits;
+use crate::limits::{self, Limits};
+use crate::remote::{Folder, Put};
 
 pub struct Host {
     /// Where the supervisor keeps jobs' output.
@@ -20,7 +22,18 @@ pub struct Host {
     pub path: Option<String>,
     /// What the server may do here, when this is another machine than its own.
     limits: RwLock<Arc<Limits>>,
+    folders: RwLock<Vec<Folder>>,
+    /// This run of this process.
+    pub run: String,
+    /// The last answers of what mustn't be done twice, by the key it was asked with.
+    answers: Mutex<VecDeque<(String, Answer)>>,
 }
+
+type Answer = Arc<tokio::sync::OnceCell<Result<serde_json::Value, String>>>;
+/// How many answers are kept.
+const ANSWERS: usize = 500;
+/// How much a skill's files may be, together.
+const PUT_MOST: usize = 20 * 1024 * 1024;
 
 /// A task's command. What only the machine knows (its PATH, the task's
 /// scratchpad, whether there's a dev shell) is added there.
@@ -65,7 +78,7 @@ pub struct Lines {
 
 impl Host {
     pub fn new(data: &Path, scratch: &Path, sup: Arc<sup::Client>) -> Host {
-        Host { data: data.into(), scratch: scratch.into(), sup, path: None, limits: Default::default() }
+        Host { data: data.into(), scratch: scratch.into(), sup, path: None, limits: Default::default(), folders: Default::default(), run: uuid::Uuid::new_v4().simple().to_string(), answers: Default::default() }
     }
 
     pub fn limits(&self) -> Arc<Limits> {
@@ -74,6 +87,61 @@ impl Host {
 
     pub fn set_limits(&self, l: Limits) {
         *self.limits.write().unwrap() = Arc::new(l);
+    }
+
+    pub fn folders(&self) -> Vec<Folder> {
+        self.folders.read().unwrap().clone()
+    }
+
+    pub fn set_folders(&self, f: Vec<Folder>) {
+        *self.folders.write().unwrap() = f;
+    }
+
+    pub fn worktrees(&self) -> PathBuf {
+        self.data.join("worktrees")
+    }
+
+    /// Where the answer to what was asked with this key is, or will be.
+    pub(crate) fn answered(&self, key: &str) -> Answer {
+        let mut all = self.answers.lock().unwrap();
+        if let Some((_, a)) = all.iter().find(|(k, _)| k == key) {
+            return a.clone();
+        }
+        if all.len() >= ANSWERS {
+            all.pop_front();
+        }
+        let a = Answer::default();
+        all.push_back((key.into(), a.clone()));
+        a
+    }
+
+    /// Writes a folder of files into a task's scratchpad (what was there by that name goes).
+    pub fn put(&self, p: &Put) -> Result<PathBuf, String> {
+        use base64::Engine;
+        limits::id(&p.task)?;
+        limits::id(&p.name)?;
+        if p.files.iter().map(|f| f.data.len() / 4 * 3).sum::<usize>() > PUT_MOST {
+            return Err(format!("{}: more than {} MB", p.name, PUT_MOST / 1024 / 1024));
+        }
+        let dir = self.scratchpad(&p.task).join(&p.name);
+        let e = |e: std::io::Error| format!("{}: {e}", dir.display());
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).map_err(e)?;
+        }
+        std::fs::create_dir_all(&dir).map_err(e)?;
+        for f in &p.files {
+            if f.path.is_empty() || !Path::new(&f.path).components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+                return Err(format!("{:?} leads out of {}", f.path, p.name));
+            }
+            let to = dir.join(&f.path);
+            std::fs::create_dir_all(to.parent().unwrap()).map_err(e)?;
+            std::fs::write(&to, base64::engine::general_purpose::STANDARD.decode(&f.data).map_err(|e| e.to_string())?).map_err(e)?;
+            if f.executable {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o755)).map_err(e)?;
+            }
+        }
+        Ok(dir)
     }
 
     /// A task's scratchpad, made if it isn't there (the OS may have cleaned its temp folder).

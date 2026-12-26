@@ -63,7 +63,7 @@ impl GitTools {
             return Err(format!("you're already in a worktree ({} on {})", w.0.path, w.0.branch));
         }
         let home = match &t.home {
-            Some(n) => Some(self.0.worktrees().get(&p.slug, n).await?),
+            Some(n) => Some(self.0.worktrees_on(&t.machine).get(&p.slug, n).await?),
             None => None,
         };
         let base = match (a.base.filter(|b| !b.trim().is_empty()), &home) {
@@ -73,7 +73,7 @@ impl GitTools {
             (None, None) => self.0.machine(&t).branch(Path::new(&p.path)).await?,
         };
         let branch = a.branch.unwrap_or_else(|| git::branch_for(&t.title, &t.id));
-        let path = self.0.worktree_dir(&p, &branch);
+        let path = self.0.worktree_dir(&self.0.machine(&t), &p, &branch).await?;
         self.0.machine(&t).add_worktree(git::Add { project: (&p.path).into(), path: path.clone(), branch: branch.clone(), base: base.clone(), reuse: false, in_repo: p.worktrees == "repo" }).await?;
         let w = Worktree { path: path.display().to_string(), branch: branch.clone(), base: base.clone() };
         self.0.store.set_cwd(&t.id, &w.path, Some(&w)).await.map_err(|e| e.to_string())?;
@@ -152,7 +152,7 @@ impl GitTools {
         let w = worktree(&t)?;
         self.0.machine(&t).remove_worktree(git::Remove { project: (&p.path).into(), dir: (&w.path).into(), branch: w.branch.clone(), base: w.base.clone(), discard: a.discard }).await?;
         let back = match &t.home {
-            Some(n) => self.0.worktrees().get(&p.slug, n).await.map(|h| h.path).unwrap_or_else(|_| p.path.clone()),
+            Some(n) => self.0.worktrees_on(&t.machine).get(&p.slug, n).await.map(|h| h.path).unwrap_or_else(|_| p.path.clone()),
             None => p.path.clone(),
         };
         self.0.store.set_cwd(&t.id, &back, None).await.map_err(|e| e.to_string())?;

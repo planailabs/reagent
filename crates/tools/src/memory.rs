@@ -32,7 +32,7 @@ fn section_of(path: &str) -> &'static str {
 /// A project's memory: in its folder (`repo`) or in reagent's data.
 pub fn of_project(data: &std::path::Path, p: &reagent_store::Project) -> Memory {
     let dir = match p.memory.as_str() {
-        "repo" => PathBuf::from(&p.path).join(".reagent/memory"),
+        "repo" => PathBuf::from(&p.here).join(".reagent/memory"),
         _ => data.join("memory/projects").join(&p.slug),
     };
     Memory::new(dir, &format!("Memory of {}", p.name))

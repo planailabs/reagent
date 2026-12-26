@@ -275,23 +275,27 @@ async fn persistent_worktrees_are_kept_and_count_their_tasks() {
     let (s, _d) = store().await;
     s.put_project(&Project::new("site", "Site", "/src/site")).await.unwrap();
     assert_eq!(s.project("site").await.unwrap().unwrap().worktree_sharing, "shared");
-    let w = PersistentWorktree { project: "site".into(), name: "next".into(), path: "/wt/next".into(), branch: "next".into(), base: "main".into(), sharing: None, adopted: false, created: 0 };
+    let w = PersistentWorktree { project: "site".into(), machine: "server".into(), name: "next".into(), path: "/wt/next".into(), branch: "next".into(), base: "main".into(), sharing: None, adopted: false, created: 0 };
     s.add_persistent_worktree(&w).await.unwrap();
     assert!(s.add_persistent_worktree(&w).await.is_err(), "one name per project");
-    assert!(s.set_worktree_sharing("site", "next", Some("exclusive")).await.unwrap());
-    assert_eq!(s.persistent_worktree("site", "next").await.unwrap().unwrap().sharing.as_deref(), Some("exclusive"));
+    let there = PersistentWorktree { machine: "laptop".into(), ..w.clone() };
+    s.add_persistent_worktree(&there).await.unwrap();
+    assert_eq!(s.persistent_worktree("site", "laptop", "next").await.unwrap().unwrap().machine, "laptop", "the same name on another machine");
+    assert!(s.remove_persistent_worktree("site", "laptop", "next").await.unwrap());
+    assert!(s.set_worktree_sharing("site", "server", "next", Some("exclusive")).await.unwrap());
+    assert_eq!(s.persistent_worktree("site", "server", "next").await.unwrap().unwrap().sharing.as_deref(), Some("exclusive"));
     let new = |parent: Option<String>| NewTask { project: "site".into(), parent, title: "T".into(), prompt: "p".into(), origin: "ui".into(), cwd: "/wt/next".into(), profile: "default".into(), home: Some("next".into()), ..Default::default() };
     let t = s.add_task(&new(None)).await.unwrap();
     s.add_task(&new(Some(t.id.clone()))).await.unwrap();
     assert_eq!(t.home.as_deref(), Some("next"));
-    assert_eq!(s.tasks_in_home("site", "next").await.unwrap(), 1, "subtasks don't count");
+    assert_eq!(s.tasks_in_home("site", "server", "next").await.unwrap(), 1, "subtasks don't count");
     s.set_state(&t.id, "paused", None).await.unwrap();
-    assert_eq!(s.tasks_in_home("site", "next").await.unwrap(), 1, "a paused one still holds it");
+    assert_eq!(s.tasks_in_home("site", "server", "next").await.unwrap(), 1, "a paused one still holds it");
     s.set_state(&t.id, "done", None).await.unwrap();
-    assert_eq!(s.tasks_in_home("site", "next").await.unwrap(), 0);
-    assert_eq!(s.home_tasks("site", "next").await.unwrap().len(), 2);
-    assert!(s.remove_persistent_worktree("site", "next").await.unwrap());
-    assert!(s.persistent_worktrees("site").await.unwrap().is_empty());
+    assert_eq!(s.tasks_in_home("site", "server", "next").await.unwrap(), 0);
+    assert_eq!(s.home_tasks("site", "server", "next").await.unwrap().len(), 2);
+    assert!(s.remove_persistent_worktree("site", "server", "next").await.unwrap());
+    assert!(s.persistent_worktrees("site", "server").await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -427,11 +431,22 @@ async fn tables(pool: &sqlx::SqlitePool) -> Vec<String> {
     sqlx::query_scalar("select name from sqlite_master where type = 'table' and name not like 'sqlite\\_%' escape '\\' and name <> '_sqlx_migrations' order by name").fetch_all(pool).await.unwrap()
 }
 
-/// Every row of every table, as text.
-async fn contents(pool: &sqlx::SqlitePool, tables: &[String]) -> std::collections::BTreeMap<String, Vec<String>> {
+/// Every table's columns (without projects.path, which moves).
+type Columns = Vec<(String, Vec<String>)>;
+
+async fn columns(pool: &sqlx::SqlitePool) -> Columns {
+    let mut all = vec![];
+    for t in tables(pool).await {
+        let cols = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select name from pragma_table_info('{t}') where name <> 'path' or '{t}' <> 'projects' order by name"))).fetch_all(pool).await.unwrap();
+        all.push((t, cols));
+    }
+    all
+}
+
+/// Every row of every table in these columns, as text.
+async fn contents(pool: &sqlx::SqlitePool, columns: &Columns) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut all = std::collections::BTreeMap::new();
-    for t in tables {
-        let cols: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select name from pragma_table_info('{t}') where name <> 'path' or '{t}' <> 'projects' order by name"))).fetch_all(pool).await.unwrap();
+    for (t, cols) in columns {
         let row = cols.iter().map(|c| format!("quote(\"{c}\")")).collect::<Vec<_>>().join(" || '|' || ");
         all.insert(t.clone(), sqlx::query_scalar(sqlx::AssertSqlSafe(format!("select {row} from {t} order by 1"))).fetch_all(pool).await.unwrap());
     }
@@ -443,15 +458,15 @@ async fn moving_paths_to_checkouts_keeps_everything() {
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("reagent.db");
     let old = filled_up_to(&path, 33).await;
-    let had = tables(&old).await;
-    let before = contents(&old, &had).await;
+    let (had, cols) = (tables(&old).await, columns(&old).await);
+    let before = contents(&old, &cols).await;
     assert!(before.len() > 20 && before.values().all(|rows| !rows.is_empty()), "a row in every table: {before:?}");
     old.close().await;
 
     let s = Store::open(&path).await.unwrap();
     let now = tables(&s.pool).await;
     assert_eq!(now.iter().filter(|t| !had.contains(t)).collect::<Vec<_>>(), ["checkouts"]);
-    assert_eq!(contents(&s.pool, &had).await, before);
+    assert_eq!(contents(&s.pool, &cols).await, before);
     assert_eq!(s.projects().await.unwrap().iter().map(|p| (p.slug.as_str(), p.path.as_str(), p.machine.as_str())).collect::<Vec<_>>(), [("docs", "/srv/docs", "server"), ("site", "/srv/site", "server")]);
     // References hold as before: on every connection, and from the new table too.
     for _ in 0..16 {
@@ -465,7 +480,7 @@ async fn moving_paths_to_checkouts_keeps_everything() {
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
     let c = sqlx::SqlitePool::connect(&format!("sqlite://{}", copy.display())).await.unwrap();
-    assert_eq!(contents(&c, &had).await, before);
+    assert_eq!(contents(&c, &cols).await, before);
     assert_eq!(sqlx::query_scalar::<_, String>("select path from projects where slug = 'site'").fetch_one(&c).await.unwrap(), "/srv/site");
     // Opened again: nothing to upgrade, no other copy.
     drop(Store::open(&path).await.unwrap());
@@ -479,12 +494,12 @@ async fn an_upgrade_that_would_break_references_changes_nothing() {
     let old = filled_up_to(&path, 33).await;
     sqlx::query("pragma foreign_keys = off").execute(&old).await.unwrap();
     sqlx::query("insert into rules (project, pos, tool, action) values ('nobody', 1, 'x', 'ask')").execute(&old).await.unwrap();
-    let had = tables(&old).await;
-    let before = contents(&old, &had).await;
+    let (had, cols) = (tables(&old).await, columns(&old).await);
+    let before = contents(&old, &cols).await;
     old.close().await;
     assert!(Store::open(&path).await.is_err());
     let again = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display())).await.unwrap();
-    assert_eq!((tables(&again).await, contents(&again, &had).await), (had, before));
+    assert_eq!((tables(&again).await, contents(&again, &cols).await), (had, before));
 }
 
 #[tokio::test]

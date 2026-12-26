@@ -107,6 +107,10 @@ pub struct StartTask {
     /// parent's, else the project folder; "": the project folder).
     #[serde(default)]
     pub worktree: Option<String>,
+    /// The machine it works on, one the project has a checkout on (none: a subtask's parent's, else
+    /// the server, else the only one there is).
+    #[serde(default)]
+    pub machine: Option<String>,
     /// Locks it takes when it starts (`deploy`, `db:shared`, `global:staging`), held by its task tree until it ends.
     #[serde(default)]
     pub locks: Vec<String>,
@@ -120,6 +124,7 @@ pub struct StartTask {
 }
 
 pub struct App {
+    pub(crate) me: std::sync::Weak<App>,
     pub paths: Paths,
     pub config: Config,
     pub store: Store,
@@ -128,6 +133,8 @@ pub struct App {
     pub here: Machine,
     /// The others that are connected.
     pub machines: crate::machines::Machines,
+    /// What each task's checkout on another machine last said (for while it's away).
+    contexts: Mutex<HashMap<String, Context>>,
     hub: OnceLock<Arc<Hub>>,
     /// What the web UI hears: `{kind: "task" | "notification" | …, …}`.
     pub events: broadcast::Sender<Value>,
@@ -200,7 +207,9 @@ impl App {
         let (queued_tx, queued_rx) = tokio::sync::mpsc::unbounded_channel();
         let notifier = crate::notify::Notifier::new(config.notify.clone());
         let here = Machine::Here(Arc::new(Host::new(&paths.data, &paths.scratch, sup.clone())));
-        Arc::new(App {
+        Arc::new_cyclic(|me| App {
+            me: me.clone(),
+            contexts: Default::default(),
             here,
             machines: Default::default(),
             paths,
@@ -439,6 +448,7 @@ impl App {
             }
             p.path = path.display().to_string();
         }
+        p.here = p.path.clone();
         for (field, v, ok) in [("devshell", &p.devshell, &["off", "auto", "on"][..]), ("memory", &p.memory, &["central", "repo"]), ("worktrees", &p.worktrees, &["central", "repo"]), ("merge", &p.merge, &["review", "approve", "auto"]), ("default_action", &p.default_action, &["allow", "ask", "deny"]), ("worktree_sharing", &p.worktree_sharing, &["shared", "exclusive"])] {
             if !ok.contains(&v.as_str()) {
                 return Err(format!("{field}: one of {}", ok.join(", ")));
@@ -496,6 +506,25 @@ impl App {
         self.store.project(slug).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("no project {slug:?}"))
     }
 
+    /// A project as it is on a machine: its path is its checkout's there (empty: none).
+    pub async fn project_on(&self, slug: &str, machine: &str) -> Result<Project, String> {
+        self.store.project_on(slug, machine).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("no project {slug:?}"))
+    }
+
+    /// A task's project, as it is on the task's machine.
+    pub async fn project_of(&self, t: &Task) -> Result<Project, String> {
+        self.project_on(&t.project, &t.machine).await
+    }
+
+    /// Once for a task and a thing to tell; false: told already.
+    pub(crate) fn tell_once(&self, task: &str, what: &str) -> bool {
+        self.notified.lock().unwrap().insert((task.into(), what.into()))
+    }
+
+    pub(crate) fn forget_told(&self, what: &str) {
+        self.notified.lock().unwrap().retain(|(_, w)| w != what);
+    }
+
     pub async fn task(&self, id: &str) -> Result<Task, String> {
         self.store.task(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("no task {id:?}"))
     }
@@ -547,7 +576,7 @@ impl App {
             return Err(format!("{} isn't a design task", t.name()));
         }
         let p = self.project(&t.project).await?;
-        let skills: Vec<String> = self.skills_for(Path::new(&p.path), &p).await?.into_iter().map(|s| s.name).collect();
+        let skills: Vec<String> = self.skills_for(&self.here, Path::new(&p.path), &p).await?.into_iter().map(|s| s.name).collect();
         Ok(t.report.as_deref().and_then(|r| crate::design::parse_report(r, &self.config, &skills)))
     }
 
@@ -567,11 +596,6 @@ impl App {
         Ok(out)
     }
 
-    /// The machine a task works on.
-    pub fn machine(&self, _t: &Task) -> &Machine {
-        &self.here
-    }
-
     // --- memory and skills ----------------------------------------------
 
     pub fn global_memory(&self) -> Memory {
@@ -584,13 +608,65 @@ impl App {
         crate::memory::of_project(&self.paths.data, p)
     }
 
-    /// What the checkout says to a task working in `cwd` (having touched these paths).
-    pub async fn checkout_context(&self, cwd: &Path, p: &Project, touched: Vec<String>) -> Result<Context, String> {
-        self.here.context(ContextQuery { cwd: cwd.into(), project: (&p.path).into(), touched }).await
+    /// What the checkout on `m` says to a task working in `cwd` (having touched these paths).
+    pub async fn checkout_context(&self, m: &Machine, cwd: &Path, p: &Project, touched: Vec<String>) -> Result<Context, String> {
+        if cwd.as_os_str().is_empty() {
+            return Ok(Context::default());
+        }
+        m.context(ContextQuery { cwd: cwd.into(), project: (&p.path).into(), touched }).await
     }
 
-    pub async fn skills_for(&self, cwd: &Path, p: &Project) -> Result<Vec<Skill>, String> {
-        Ok(self.skills_with(self.checkout_context(cwd, p, vec![]).await?.skills))
+    /// The same for the context hook, which mustn't wait: what it last said while its machine is away.
+    pub async fn context_of(&self, t: &Task, p: &Project, touched: Vec<String>) -> Context {
+        let m = self.machine_now(&t.machine);
+        let asked = self.checkout_context(&m, Path::new(&t.cwd), p, touched);
+        match tokio::time::timeout(std::time::Duration::from_secs(8), asked).await.unwrap_or_else(|_| Err("no answer in time".into())) {
+            Ok(c) => {
+                if t.machine != reagent_store::SERVER {
+                    self.contexts.lock().unwrap().insert(t.id.clone(), c.clone());
+                }
+                c
+            }
+            Err(e) => {
+                tracing::warn!(task = %t.id, machine = %t.machine, error = %e, "its checkout's AGENTS.md, rules and skills can't be read: as they last were");
+                self.contexts.lock().unwrap().get(&t.id).cloned().unwrap_or_default()
+            }
+        }
+    }
+
+    pub async fn skills_for(&self, m: &Machine, cwd: &Path, p: &Project) -> Result<Vec<Skill>, String> {
+        Ok(self.skills_with(self.checkout_context(m, cwd, p, vec![]).await?.skills))
+    }
+
+    /// A skill for a task: its instructions, its other files and its folder on the task's machine
+    /// (one of the server's is copied into the task's scratchpad there, so its scripts run).
+    pub async fn load_skill(&self, t: &Task, s: &Skill) -> Result<(String, Vec<String>, PathBuf), String> {
+        let m = self.machine(t);
+        if t.machine == reagent_store::SERVER || matches!(s.source.as_str(), "worktree" | "project") {
+            let (body, files) = m.skill(&s.dir).await?;
+            return Ok((body, files, s.dir.clone()));
+        }
+        let (body, files) = self.here.skill(&s.dir).await?;
+        let (dir, names) = (s.dir.clone(), files.clone());
+        let put = tokio::task::spawn_blocking(move || -> Result<Vec<reagent_machine::PutFile>, String> {
+            use base64::Engine;
+            use std::os::unix::fs::PermissionsExt;
+            names
+                .into_iter()
+                .chain(["SKILL.md".to_string()])
+                .map(|path| {
+                    let f = dir.join(&path);
+                    let e = |e: std::io::Error| format!("{}: {e}", f.display());
+                    let executable = std::fs::metadata(&f).map_err(e)?.permissions().mode() & 0o111 != 0;
+                    Ok(reagent_machine::PutFile { data: base64::engine::general_purpose::STANDARD.encode(std::fs::read(&f).map_err(e)?), path, executable })
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let name = format!("skill-{}", s.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).take(60).collect::<String>());
+        let dir = m.put(reagent_machine::Put { task: t.id.clone(), name, files: put }).await?;
+        Ok((body, files, dir))
     }
 
     /// The skills a task sees: the system's, the worktree's and project's,
@@ -680,12 +756,13 @@ impl App {
         out
     }
 
-    pub fn worktree_dir(&self, p: &Project, branch: &str) -> PathBuf {
+    /// Where a task's own worktree goes, on its machine.
+    pub async fn worktree_dir(&self, m: &Machine, p: &Project, branch: &str) -> Result<PathBuf, String> {
         let leaf = branch.trim_start_matches("reagent/").replace('/', "-");
-        match p.worktrees.as_str() {
+        Ok(match p.worktrees.as_str() {
             "repo" => PathBuf::from(&p.path).join(".worktrees").join(leaf),
-            _ => self.paths.data.join("worktrees").join(&p.slug).join(leaf),
-        }
+            _ => m.worktrees_dir().await?.join(&p.slug).join(leaf),
+        })
     }
 
     // --- tasks ----------------------------------------------------------
@@ -710,7 +787,13 @@ impl App {
                 return Err(format!("the template {name} isn't for a project: which one?"));
             }
         }
-        let p = self.project(&req.project).await?;
+        self.project(&req.project).await?;
+        let parent = match &req.parent {
+            Some(id) => self.store.task(id).await.map_err(|e| e.to_string())?,
+            None => None,
+        };
+        let machine = self.pick_machine(&req.project, req.machine.as_deref(), parent.as_ref()).await?;
+        let p = self.project_on(&req.project, &machine).await?;
         let origin = req.origin.clone().unwrap_or_else(|| "ui".into());
         let kind = self.config.kind_for(req.kind.as_deref(), &origin, p.kind.as_deref())?;
         let kind_profile = kind.as_deref().and_then(|k| self.config.kind.get(k)).and_then(|k| k.profile.as_deref());
@@ -735,15 +818,12 @@ impl App {
         let home_name = match req.worktree.as_deref().map(str::trim) {
             Some("") => None,
             Some(n) => Some(n.to_string()),
-            None => match &req.parent {
-                Some(parent) => self.store.task(parent).await.map_err(|e| e.to_string())?.filter(|t| t.project == p.slug).and_then(|t| t.home),
-                None => None,
-            },
+            None => parent.as_ref().filter(|t| t.project == p.slug && t.machine == machine).and_then(|t| t.home.clone()),
         };
         let home = match &home_name {
             Some(n) => {
-                let w = self.worktrees().get(&p.slug, n).await?;
-                if !Path::new(&w.path).is_dir() {
+                let w = self.worktrees_on(&machine).get(&p.slug, n).await?;
+                if self.machine_now(&machine).work_state(&w.path, &w.base).await?.missing {
                     return Err(format!("the persistent worktree {n} is gone ({} isn't there)", w.path));
                 }
                 Some(w)
@@ -751,9 +831,11 @@ impl App {
             None => None,
         };
         let cwd = req.cwd.clone().or_else(|| home.as_ref().map(|w| w.path.clone())).unwrap_or_else(|| p.path.clone());
-        let skills = self.skills_for(Path::new(&cwd), &p).await?;
-        for name in &req.skills {
-            skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
+        if !req.skills.is_empty() {
+            let skills = self.skills_for(&self.machine_now(&machine), Path::new(&cwd), &p).await?;
+            for name in &req.skills {
+                skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
+            }
         }
         let locks = crate::locks::parse_all(&p.slug, &req.locks)?;
         let on_busy = crate::locks::on_busy(&p, req.on_busy.as_deref(), crate::locks::class(&origin, req.parent.is_some()))?;
@@ -789,6 +871,7 @@ impl App {
                 skills: req.skills.clone(),
                 kind,
                 home: home_name,
+                machine,
                 locks: locks.iter().map(crate::locks::Spec::label).collect(),
             })
             .await
@@ -844,7 +927,7 @@ impl App {
     async fn has_room(&self, p: &Project, home: Option<&reagent_store::PersistentWorktree>) -> bool {
         if let Some(w) = home
             && crate::persistent::exclusive(p, w)
-            && self.store.tasks_in_home(&p.slug, &w.name).await.unwrap_or(0) > 0
+            && self.store.tasks_in_home(&p.slug, &w.machine, &w.name).await.unwrap_or(0) > 0
         {
             return false;
         }
@@ -880,9 +963,13 @@ impl App {
     /// Starts queued tasks, oldest first, while there's room.
     pub async fn start_queued(&self) {
         for t in self.store.queued_tasks().await.unwrap_or_default() {
-            let Ok(p) = self.project(&t.project).await else { continue };
+            // Its machine is away: it starts when that's back.
+            if !self.connected(&t.machine) {
+                continue;
+            }
+            let Ok(p) = self.project_of(&t).await else { continue };
             let home = match &t.home {
-                Some(n) => self.store.persistent_worktree(&p.slug, n).await.ok().flatten(),
+                Some(n) => self.store.persistent_worktree(&p.slug, &t.machine, n).await.ok().flatten(),
                 None => None,
             };
             // Subtasks wait for their locks only.
@@ -912,23 +999,28 @@ impl App {
 
     /// A task's agent: spawned with its first message (the skills it starts with loaded).
     async fn spawn(&self, t: &Task) -> Result<Task, String> {
-        let p = self.project(&t.project).await?;
+        let p = self.project_of(t).await?;
         let profile = t.profile.clone();
-        let skills = self.skills_for(Path::new(&t.cwd), &p).await?;
+        let skills = if t.skills.is_empty() { vec![] } else { self.skills_for(&self.machine(t), Path::new(&t.cwd), &p).await? };
         let mut preload = String::new();
         for name in t.skills.iter() {
             let s = skills.iter().find(|s| &s.name == name).ok_or_else(|| format!("no skill {name:?}"))?;
-            let (body, files) = self.machine(t).skill(&s.dir).await?;
-            preload.push_str(&format!("\n\n## Skill: {name} (in {})\n\n{body}\n{}", s.dir.display(), if files.is_empty() { String::new() } else { format!("\nIts files: {}\n", files.join(", ")) }));
+            let (body, files, dir) = self.load_skill(t, s).await?;
+            preload.push_str(&format!("\n\n## Skill: {name} (in {})\n\n{body}\n{}", dir.display(), if files.is_empty() { String::new() } else { format!("\nIts files: {}\n", files.join(", ")) }));
         }
         // Its kind's role, before what to do.
         let role = t.kind.as_deref().and_then(|k| self.config.kind.get(k).and_then(|kd| kd.prompt.as_deref()).map(|r| format!("# Your role ({k})\n\n{}\n\n# What to do\n\n", r.trim()))).unwrap_or_default();
         let home = match &t.home {
-            Some(n) => match self.store.persistent_worktree(&p.slug, n).await.ok().flatten() {
+            Some(n) => match self.store.persistent_worktree(&p.slug, &t.machine, n).await.ok().flatten() {
                 Some(w) => format!("\nPersistent worktree: {n} (branch {}, base {}): work and commit here directly; a worktree you start (git.worktree_start) branches from {} and merges back into it.", w.branch, w.base, w.branch),
                 None => String::new(),
             },
             None => String::new(),
+        };
+        let on = if t.machine == reagent_store::SERVER {
+            String::new()
+        } else {
+            format!("\nMachine: {} (one of the person's own, connected to reagent): your files, commands, terminals and git are there; reagent's memory and settings aren't (the memory.* tools reach them). It may be away for a while: a call then waits.", t.machine)
         };
         let mut locks = String::new();
         if !t.locks.is_empty() {
@@ -938,7 +1030,7 @@ impl App {
             locks.push_str(&format!("\nThis project's locks (take one with locks.lock_acquire before doing what it guards): {}.", p.locking.locks.iter().map(|(n, d)| if d.is_empty() { n.clone() } else { format!("{n} ({d})") }).collect::<Vec<_>>().join(", ")));
         }
         let first = format!(
-            "Task: {}\nProject: {} ({})\nWorking directory: {}{home}{locks}\nScratchpad: {} ($REAGENT_SCRATCHPAD): yours alone, for temporary scripts and outputs; they don't go into the project.\n\n{role}{}{}",
+            "Task: {}\nProject: {} ({})\nWorking directory: {}{home}{on}{locks}\nScratchpad: {} ($REAGENT_SCRATCHPAD): yours alone, for temporary scripts and outputs; they don't go into the project.\n\n{role}{}{}",
             if t.title.is_empty() { UNTITLED } else { &t.title },
             p.name,
             p.slug,
@@ -1159,11 +1251,13 @@ impl App {
         if let Ok(a) = Self::agent_of(&t) {
             self.hub()?.op(&root(), Op::Cancel { id: a }).await?;
         }
-        for j in self.sup.jobs(Some(id)).await.unwrap_or_default().into_iter().filter(|j| j.running()) {
-            let _ = self.sup.kill(&j.id, None).await;
+        // (Its machine away: they end when it's back.)
+        let m = self.machine_now(&t.machine);
+        for j in m.sup().jobs(Some(id)).await.unwrap_or_default().into_iter().filter(|j| j.running()) {
+            let _ = m.sup().kill(&j.id, None).await;
         }
-        for p in self.sup.ptys(Some(id)).await.unwrap_or_default() {
-            let _ = self.sup.pty_close(&p.id).await;
+        for p in m.sup().ptys(Some(id)).await.unwrap_or_default() {
+            let _ = m.sup().pty_close(&p.id).await;
         }
         self.store.set_state(id, "cancelled", None).await.map_err(|e| e.to_string())?;
         self.questions.lock().unwrap().remove(id);
@@ -1631,7 +1725,7 @@ impl App {
     /// without a change is taken as its answer).
     async fn worktree_nudge(&self, t: &Task) -> Option<String> {
         let w = &t.worktree.as_ref()?.0;
-        let state = self.machine(t).work_state(&w.path, &w.base).await.ok()?;
+        let state = self.machine_now(&t.machine).work_state(&w.path, &w.base).await.ok()?;
         let (changed, ahead) = state.work().ok()?;
         if changed == 0 && ahead == 0 {
             return None;
@@ -1780,7 +1874,7 @@ impl App {
                 }
                 continue;
             }
-            let held = self.questions.lock().unwrap().contains_key(&t.id) || self.merges.lock().unwrap().contains_key(&t.id);
+            let held = self.machines.waits(&t.id) || self.questions.lock().unwrap().contains_key(&t.id) || self.merges.lock().unwrap().contains_key(&t.id);
             // A stored question or merge: its call still runs (or runs again after a
             // restart). When it's gone, what was decided goes to the task as a message.
             let stored = wait.as_ref().filter(|w| w["kind"] == "question" || w["kind"] == "merge").cloned();
@@ -1857,7 +1951,8 @@ impl App {
             return;
         }
         // The event may be older than the tool's acknowledgement: as it is now.
-        if self.sup.job(&j.id).await.is_ok_and(|now| now.acked) {
+        let Ok(sup) = self.sup_of(&j.id) else { return };
+        if sup.job(&j.id).await.is_ok_and(|now| now.acked) {
             return;
         }
         let Some(owner) = &j.owner else { return };
@@ -1872,11 +1967,11 @@ impl App {
             (_, Some(s), _) => format!("was ended by signal {s}"),
             _ => "ended".to_string(),
         };
-        let tail = self.mask(&t.project, &self.machine(&t).tail(&j.id, 20).await).await;
+        let tail = self.mask(&t.project, &self.machine_of_id(&j.id).tail(&j.id, 20).await).await;
         if t.is_active() || t.state == "done" {
             let _ = self.message(&t.id, &format!("[job {} ({}) {how}]\nlast lines:\n{tail}", j.id, j.name.as_deref().unwrap_or(&j.cmd))).await;
         }
-        let _ = self.sup.ack(&j.id).await;
+        let _ = sup.ack(&j.id).await;
         self.emit(json!({"kind": "job", "job": j}));
     }
 

@@ -69,6 +69,8 @@ pub fn routes(eps: &Endpoints) -> Router<S> {
         .route("/api/tokens/{name}", delete(revoke_token))
         .route("/api/machines", get(machines).post(add_machine))
         .route("/api/machines/{name}", delete(revoke_machine))
+        .route("/api/machines/{name}/folders", get(machine_folders))
+        .route("/api/projects/{project}/checkouts/{machine}", axum::routing::put(put_checkout).delete(remove_checkout))
         .route("/api/mcp/{name}/oauth", post(oauth_start))
         .route("/oauth/callback", get(oauth_callback))
         .merge(eps.routes())
@@ -108,6 +110,7 @@ pub fn endpoints() -> Endpoints {
         .put("/api/plugins/{id}/rules-off", "plugin_rules_off", "Switch a plugin's rules off (kept across updates): tasks don't get them. Lists every one that's off; the rest are on.", plugin_rules_off)
         .get("/api/projects", "projects", "The projects reagent works on (slug is the id other tools take), each with how many tasks go on.", projects)
         .get("/api/projects/{project}", "project_get", "A project's settings.", project)
+        .get("/api/projects/{project}/checkouts", "project_checkouts", "The machines a project has a checkout on (server: the one reagent runs on), its folder there and whether the machine is connected: where its tasks may work (task_start's machine).", checkouts)
         .put("/api/projects/{project}", "project_put", "Add a project, or change its settings (the fields given; a new one needs name and path).", put_project)
         .delete("/api/projects/{project}", "project_remove", "Forget a project (refused while tasks go on there; its folder stays).", remove_project)
         .get("/api/projects/{project}/rules", "policy_rules", "A project's policy: its rules, in order.", rules)
@@ -662,6 +665,40 @@ async fn put_project(s: S, _: Who, b: PutProject) -> R {
     Ok(Json(json!(s.w.app.put_project(p).await?)))
 }
 
+/// A project's checkouts: the server's (its folder), and other machines' (connected or not).
+async fn checkouts(s: S, _: Who, p: ProjectRef) -> R {
+    s.w.app.project(&p.project).await?;
+    let all = db(s.w.app.store.checkouts(&p.project).await)?;
+    let row = |c: &reagent_store::Checkout| {
+        let mut v = json!(c);
+        v["connected"] = json!(s.w.app.connected(&c.machine));
+        v
+    };
+    Ok(Json(json!(all.iter().map(row).collect::<Vec<_>>())))
+}
+
+#[derive(Deserialize)]
+struct PutCheckout {
+    path: Option<String>,
+    secrets: Option<bool>,
+}
+
+/// The person's only: where their projects are on their machines, and whether secrets go there.
+async fn put_checkout(State(s): State<S>, Path((project, machine)): Path<(String, String)>, Json(b): Json<PutCheckout>) -> R {
+    Ok(Json(json!(s.w.app.put_checkout(&project, &machine, b.path.as_deref(), b.secrets).await?)))
+}
+
+async fn remove_checkout(State(s): State<S>, Path((project, machine)): Path<(String, String)>) -> R {
+    s.w.app.remove_checkout(&project, &machine).await?;
+    Ok(Json(json!({"removed": true})))
+}
+
+/// The folders registered on a machine (it must be connected).
+async fn machine_folders(State(s): State<S>, Path(name): Path<String>) -> R {
+    let r = s.w.app.machines.get(&name).ok_or_else(|| E(StatusCode::CONFLICT, format!("{name} isn't connected")))?;
+    Ok(Json(json!(r.ask::<Vec<reagent_machine::Folder>>(reagent_machine::remote::Ask::Folders).await?)))
+}
+
 async fn remove_project(s: S, _: Who, p: ProjectRef) -> R {
     if p.project == reagent_tools::sweeper::PROJECT {
         return Err(E(StatusCode::BAD_REQUEST, "reagent's own project (the sweeper's) isn't removed".into()));
@@ -699,27 +736,52 @@ async fn set_rules(s: S, _: Who, b: SetRules) -> R {
 
 /// A project's persistent worktrees, and those git has that could be adopted.
 async fn worktrees(s: S, _: Who, p: ProjectRef) -> R {
-    let (kept, adoptable) = s.w.app.worktrees().list(&p.project).await?;
+    let (mut kept, mut adoptable) = (vec![], vec![]);
+    for c in db(s.w.app.store.checkouts(&p.project).await)? {
+        let (k, a) = s.w.app.worktrees_on(&c.machine).list(&p.project).await?;
+        kept.extend(k.into_iter().map(|k| json!(k)));
+        adoptable.extend(a.into_iter().map(|a| {
+            let mut a = json!(a);
+            a["machine"] = json!(c.machine);
+            a
+        }));
+    }
     Ok(Json(json!({"worktrees": kept, "adoptable": adoptable})))
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct AddWorktree {
     project: String,
+    /// The machine it is on (default: the server).
+    #[serde(default = "server")]
+    machine: String,
     #[serde(flatten)]
     worktree: reagent_tools::persistent::AddWorktree,
 }
 
 async fn add_worktree(s: S, _: Who, b: AddWorktree) -> R {
-    Ok(Json(json!(s.w.app.worktrees().add(&b.project, b.worktree).await?)))
+    Ok(Json(json!(s.w.app.worktrees_on(&b.machine).add(&b.project, b.worktree).await?)))
+}
+
+fn server() -> String {
+    reagent_store::SERVER.into()
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WorktreeRef {
+    project: String,
+    name: String,
+    /// The machine it is on (default: the server).
+    #[serde(default = "server")]
+    machine: String,
 }
 
 /// One: how it is, its status and diff against its base, the tasks that worked there.
-async fn worktree(s: S, _: Who, n: Named) -> R {
+async fn worktree(s: S, _: Who, n: WorktreeRef) -> R {
     let (slug, name) = (&n.project, &n.name);
-    let a = s.w.app.worktrees();
+    let a = s.w.app.worktrees_on(&n.machine);
     let info = a.info_of(slug, name).await?;
-    let (stat, diff, status) = if info.missing {
+    let (stat, diff, status) = if info.missing || info.away {
         (String::new(), String::new(), String::new())
     } else {
         (a.diff(slug, name, true).await.unwrap_or_else(|e| e), a.diff(slug, name, false).await.unwrap_or_default(), a.status(slug, name).await.unwrap_or_default())
@@ -732,12 +794,15 @@ async fn worktree(s: S, _: Who, n: Named) -> R {
 struct SetWorktree {
     project: String,
     name: String,
+    /// The machine it is on (default: the server).
+    #[serde(default = "server")]
+    machine: String,
     /// shared, exclusive, or null: the project's.
     sharing: Option<String>,
 }
 
 async fn set_worktree(s: S, _: Who, b: SetWorktree) -> R {
-    Ok(Json(json!(s.w.app.worktrees().set_sharing(&b.project, &b.name, b.sharing.as_deref().filter(|x| !x.is_empty())).await?)))
+    Ok(Json(json!(s.w.app.worktrees_on(&b.machine).set_sharing(&b.project, &b.name, b.sharing.as_deref().filter(|x| !x.is_empty())).await?)))
 }
 
 async fn syncs(s: S, _: Who, p: ProjectRef) -> R {
@@ -780,6 +845,9 @@ async fn run_sync(s: S, _: Who, b: SyncPlace) -> R {
 struct MergeWorktree {
     project: String,
     name: String,
+    /// The machine it is on (default: the server).
+    #[serde(default = "server")]
+    machine: String,
     /// merge (default), squash or rebase.
     strategy: Option<reagent_tools::git::Strategy>,
     message: Option<String>,
@@ -790,7 +858,7 @@ async fn merge_worktree(s: S, _: Who, b: MergeWorktree) -> R {
     // Under the project's merge locks.
     let holder = format!("merge:{}/{}", p.slug, b.name);
     let taken = reagent_tools::locks::for_merge(&s.w.app, &p, &holder).await?;
-    let said = s.w.app.worktrees().merge(&b.project, &b.name, b.strategy.unwrap_or(reagent_tools::git::Strategy::Merge), b.message).await;
+    let said = s.w.app.worktrees_on(&b.machine).merge(&b.project, &b.name, b.strategy.unwrap_or(reagent_tools::git::Strategy::Merge), b.message).await;
     reagent_tools::locks::release(&s.w.app, &holder, &taken).await;
     Ok(Json(json!({"merged": said?})))
 }
@@ -815,6 +883,9 @@ async fn break_lock(s: S, _: Who, l: LockRef) -> R {
 struct RemoveWorktree {
     project: String,
     name: String,
+    /// The machine it is on (default: the server).
+    #[serde(default = "server")]
+    machine: String,
     /// Discard its work not in its base (unmerged commits, uncommitted files).
     #[serde(default)]
     force: bool,
@@ -824,14 +895,14 @@ struct RemoveWorktree {
 }
 
 async fn remove_worktree(s: S, _: Who, q: RemoveWorktree) -> R {
-    let said = s.w.app.worktrees().remove(&q.project, &q.name, q.force, q.delete).await?;
+    let said = s.w.app.worktrees_on(&q.machine).remove(&q.project, &q.name, q.force, q.delete).await?;
     Ok(Json(json!({"removed": said})))
 }
 
 /// The rules the project's tasks get (`.agents/rules`, global, plugins') and when.
 async fn project_rules(s: S, _: Who, p: ProjectRef) -> R {
     let p = s.w.app.project(&p.project).await?;
-    let own = s.w.app.checkout_context(std::path::Path::new(&p.path), &p, vec![]).await?.rules;
+    let own = s.w.app.checkout_context(&s.w.app.here, std::path::Path::new(&p.path), &p, vec![]).await?.rules;
     let out: Vec<Value> = s
         .w
         .app
@@ -847,7 +918,7 @@ async fn project_rules(s: S, _: Who, p: ProjectRef) -> R {
 
 async fn skills(s: S, _: Who, p: ProjectRef) -> R {
     let p = s.w.app.project(&p.project).await?;
-    let mut list = s.w.app.skills_for(std::path::Path::new(&p.path), &p).await?;
+    let mut list = s.w.app.skills_for(&s.w.app.here, std::path::Path::new(&p.path), &p).await?;
     // The project's and global ones first; reagent's own docs after.
     list.sort_by_key(|sk| sk.source == "system");
     let mut out = vec![];
@@ -1342,7 +1413,7 @@ async fn evaluations(s: S, _: Who, r: TaskRef) -> R {
 async fn diff(s: S, _: Who, r: TaskRef) -> R {
     let t = s.w.app.task(&r.task).await?;
     let w = t.worktree.as_ref().map(|w| w.0.clone()).ok_or_else(|| E(StatusCode::NOT_FOUND, "it doesn't work in a worktree".into()))?;
-    let m = s.w.app.machine(&t);
+    let m = s.w.app.machine_now(&t.machine);
     Ok(Json(json!({
         "branch": w.branch, "base": w.base, "path": w.path,
         "stat": m.diff(&w.path, &w.base, true).await?,
@@ -1595,7 +1666,9 @@ async fn revoke_machine(State(s): State<S>, Path(name): Path<String>) -> R {
 // --- jobs and terminals ---------------------------------------------------
 
 async fn jobs(s: S, _: Who, t: TaskRef) -> R {
-    Ok(Json(json!(s.w.app.sup.jobs(Some(&t.task)).await?)))
+    let m = s.w.app.task(&t.task).await?.machine;
+    // (Its machine away: none are known.)
+    Ok(Json(json!(if s.w.app.connected(&m) { s.w.app.machine_now(&m).sup().jobs(Some(&t.task)).await? } else { vec![] })))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1610,7 +1683,7 @@ struct OutQ {
 
 /// The project whose secrets a job's output is masked with.
 async fn job_project(s: &S, job: &str) -> Option<String> {
-    let owner = s.w.app.sup.job(job).await.ok()?.owner?;
+    let owner = s.w.app.sup_of(job).ok()?.job(job).await.ok()?.owner?;
     // A watcher's job: its trigger's project.
     if let Some(id) = owner.strip_prefix("trigger:").or_else(|| owner.strip_prefix("service:")) {
         return id.split_once('/').map(|(p, _)| p.to_string());
@@ -1619,7 +1692,7 @@ async fn job_project(s: &S, job: &str) -> Option<String> {
 }
 
 async fn job_output(s: S, _: Who, q: OutQ) -> R {
-    let mut v = s.w.app.here.output(&q.job, reagent_machine::Lines { from: q.from, to: q.to, tail: q.tail, pattern: q.pattern }).await?;
+    let mut v = s.w.app.machine_of_id(&q.job).output(&q.job, reagent_machine::Lines { from: q.from, to: q.to, tail: q.tail, pattern: q.pattern }).await?;
     // Secret values never leave as they are.
     if let Some(p) = job_project(&s, &q.job).await {
         for key in ["text", "matches"] {
@@ -1635,7 +1708,7 @@ async fn job_output(s: S, _: Who, q: OutQ) -> R {
 
 /// A job's output as it comes (SSE), ending with its end.
 async fn job_stream(State(s): State<S>, Path(id): Path<String>) -> Result<Sse<impl futures::Stream<Item = Result<Event, Infallible>>>, E> {
-    let rx = s.w.app.sup.stream(Some(&id), None).await?;
+    let rx = s.w.app.sup_of(&id)?.stream(Some(&id), None).await?;
     let project = job_project(&s, &id).await;
     let app = s.w.app.clone();
     let stream = tokio_stream::wrappers::BroadcastStream::new(rx).filter_map(move |e| {
@@ -1664,7 +1737,7 @@ struct JobRef {
 }
 
 async fn job_background(s: S, _: Who, j: JobRef) -> R {
-    Ok(Json(json!(s.w.app.sup.background(&j.job).await?)))
+    Ok(Json(json!(s.w.app.sup_of(&j.job)?.background(&j.job).await?)))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1675,12 +1748,13 @@ struct Signal {
 }
 
 async fn job_kill(s: S, _: Who, k: Signal) -> R {
-    s.w.app.sup.kill(&k.job, k.signal).await?;
+    s.w.app.sup_of(&k.job)?.kill(&k.job, k.signal).await?;
     Ok(Json(json!({"ok": true})))
 }
 
 async fn ptys(s: S, _: Who, t: TaskRef) -> R {
-    Ok(Json(json!(s.w.app.sup.ptys(Some(&t.task)).await?)))
+    let m = s.w.app.task(&t.task).await?.machine;
+    Ok(Json(json!(if s.w.app.connected(&m) { s.w.app.machine_now(&m).sup().ptys(Some(&t.task)).await? } else { vec![] })))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1697,7 +1771,11 @@ struct PtyOpen {
 /// The person opens a terminal in a task's working directory.
 async fn pty_open(s: S, _: Who, o: PtyOpen) -> R {
     let t = s.w.app.task(&o.task).await?;
-    let p = s.w.app.project(&t.project).await?;
+    let p = s.w.app.project_of(&t).await?;
+    // The person doesn't wait for a machine that's away.
+    if !s.w.app.connected(&t.machine) {
+        return Err(E(StatusCode::CONFLICT, format!("{} isn't connected", t.machine)));
+    }
     let m = reagent_tools::mcp::shell::open_terminal(&s.w.app, &t, &p, o.cmd, t.cwd.clone(), o.devshell, o.cols, o.rows).await?;
     Ok(Json(json!(m)))
 }
@@ -1708,7 +1786,7 @@ struct PtyRef {
 }
 
 async fn pty_close(s: S, _: Who, p: PtyRef) -> R {
-    s.w.app.sup.pty_close(&p.pty).await?;
+    s.w.app.sup_of(&p.pty)?.pty_close(&p.pty).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -1719,7 +1797,8 @@ async fn pty_ws(State(s): State<S>, Path(id): Path<String>, ws: WebSocketUpgrade
 }
 
 async fn pty_session(s: S, id: String, socket: WebSocket) {
-    let Ok(mut rx) = s.w.app.sup.stream(None, Some(&id)).await else { return };
+    let Ok(sup) = s.w.app.sup_of(&id) else { return };
+    let Ok(mut rx) = sup.stream(None, Some(&id)).await else { return };
     let (mut tx, mut inbound) = socket.split();
     let out = tokio::spawn(async move {
         while let Ok(e) = rx.recv().await {
@@ -1739,10 +1818,10 @@ async fn pty_session(s: S, id: String, socket: WebSocket) {
         if let Some(d) = v["data"].as_str()
             && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(d)
         {
-            let _ = s.w.app.sup.pty_send(&id, &bytes).await;
+            let _ = sup.pty_send(&id, &bytes).await;
         }
         if let (Some(c), Some(r)) = (v["cols"].as_u64(), v["rows"].as_u64()) {
-            let _ = s.w.app.sup.pty_resize(&id, c as u16, r as u16).await;
+            let _ = sup.pty_resize(&id, c as u16, r as u16).await;
         }
     }
     out.abort();

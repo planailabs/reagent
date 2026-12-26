@@ -64,7 +64,7 @@ fn hash(s: &str) -> u64 {
 /// rules that apply (`.agents/rules`), its skills (by kind, so only what changed is shown again).
 pub async fn context_parts(app: &App, task: &reagent_store::Task) -> Vec<(String, String)> {
     let mut parts = vec![];
-    let Ok(p) = app.project(&task.project).await else { return parts };
+    let Ok(p) = app.project_of(task).await else { return parts };
     parts.push(("global".into(), format!("Global memory index ({}):\n\n{}", app.global_memory().dir.display(), app.global_memory().index())));
     let pm = app.project_memory(&p);
     parts.push(("project".into(), format!("Project memory index ({}):\n\n{}", pm.dir.display(), pm.index())));
@@ -75,10 +75,7 @@ pub async fn context_parts(app: &App, task: &reagent_store::Task) -> Vec<(String
         }
     }
     let touched = app.touched.lock().unwrap().get(&task.id).cloned().unwrap_or_default();
-    let own = app.checkout_context(Path::new(&task.cwd), &p, touched.clone()).await.unwrap_or_else(|e| {
-        tracing::warn!(task = %task.id, error = %e, "the checkout's AGENTS.md, rules and skills can't be read");
-        Default::default()
-    });
+    let own = app.context_of(task, &p, touched.clone()).await;
     if let Some(d) = own.agents {
         parts.push(("agents".into(), format!("The project's AGENTS.md ({}):\n\n{}", d.path.display(), body(d.text))));
     }
@@ -104,6 +101,7 @@ pub async fn context_parts(app: &App, task: &reagent_store::Task) -> Vec<(String
     // The secrets its commands get (names only).
     if let Ok(s) = app.store.secrets_for(&p.slug).await
         && !s.is_empty()
+        && app.gets_secrets(task).await
     {
         parts.push(("secrets".into(), format!("Environment variables your commands get (secrets; secrets.secrets_get reads one; values in tool results show as ***): {}", s.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))));
     }
@@ -190,6 +188,13 @@ impl HookTools {
         if tool == "git.worktree_drop" && (args["discard"] == true || args["force"] == true) {
             ev.made(&self.0);
             return Ok(json!({"decision": "ask", "reason": "discards the worktree's work not in its base: the person decides"}).to_string());
+        }
+        // So is a subtask on another machine than the task's own.
+        if tool == "tasks.task_spawn"
+            && let Some(m) = args["machine"].as_str().map(str::trim).filter(|m| !m.is_empty() && *m != t.machine)
+        {
+            ev.made(&self.0);
+            return Ok(json!({"decision": "ask", "reason": format!("starts a subtask on {m} (this task is on {}): the person decides", t.machine)}).to_string());
         }
         Ok(match d.action {
             Action::Allow => {

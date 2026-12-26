@@ -30,7 +30,7 @@ use crate::app::App;
 pub async fn caller(app: &App, ctx: &RequestContext<RoleServer>) -> Result<(Task, Project), String> {
     let id = ctx.meta.0.0.get("subnet/agent").and_then(|v| v.as_str()).ok_or("who's calling? (no subnet/agent in the request)")?;
     let t = app.task_of_agent(id).await?;
-    let p = app.project(&t.project).await?;
+    let p = app.project_of(&t).await?;
     Ok((t, p))
 }
 
@@ -39,20 +39,29 @@ pub async fn caller(app: &App, ctx: &RequestContext<RoleServer>) -> Result<(Task
 /// directory, the project, its persistent worktree, the memories, its
 /// scratchpad; skills for reading), unless a rule with a matching `target` allows it.
 pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> Result<String, String> {
-    let mut roots = vec![PathBuf::from(&t.cwd), PathBuf::from(&p.path), app.project_memory(p).dir, app.global_memory().dir, app.machine(t).scratchpad(&t.id).await?];
+    let m = app.machine(t);
+    let mut roots = vec![PathBuf::from(&t.cwd), PathBuf::from(&p.path), m.scratchpad(&t.id).await?];
+    let here = t.machine == reagent_store::SERVER;
+    // The memories are on the server.
+    if here {
+        roots.extend([app.project_memory(p).dir, app.global_memory().dir]);
+    }
     // Its persistent worktree, also while it works in a worktree of its own.
     if let Some(n) = &t.home
-        && let Ok(Some(h)) = app.store.persistent_worktree(&p.slug, n).await
+        && let Ok(Some(h)) = app.store.persistent_worktree(&p.slug, &t.machine, n).await
     {
         roots.push(PathBuf::from(h.path));
     }
     let mut call = FileCall { cwd: PathBuf::from(&t.cwd), roots, op };
-    let mut done = app.machine(t).file(call.clone()).await;
+    let mut done = m.file(call.clone()).await;
     // The skills' folders too, for reading; looked for only when it's in no other place.
     if matches!(done, Err(Refused::Outside(_))) && !call.op.writes() {
-        call.roots.extend(app.paths.skills.iter().cloned());
-        call.roots.extend(app.skills_for(Path::new(&t.cwd), p).await?.into_iter().map(|s| s.dir));
-        done = app.machine(t).file(call.clone()).await;
+        if here {
+            call.roots.extend(app.paths.skills.iter().cloned());
+        }
+        // (Loaded on another machine, the server's are in the scratchpad.)
+        call.roots.extend(app.skills_for(&m, Path::new(&t.cwd), p).await?.into_iter().filter(|s| here || matches!(s.source.as_str(), "worktree" | "project")).map(|s| s.dir));
+        done = m.file(call.clone()).await;
     }
     let real = match done {
         Ok(out) => return Ok(out),
@@ -67,7 +76,7 @@ pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> R
         return Err(outside(&shown));
     }
     // Only the place the rule allows: a link changed in between is outside again.
-    match app.machine(t).file(FileCall { roots: vec![real], ..call }).await {
+    match m.file(FileCall { roots: vec![real], ..call }).await {
         Ok(out) => Ok(out),
         Err(Refused::Failed(e)) => Err(e),
         Err(Refused::Outside(real)) => Err(outside(&real.display().to_string())),

@@ -276,6 +276,9 @@ enum TaskCmd {
         /// The project (may be left out with a template pinned to one).
         #[arg(long, default_value = "")]
         project: String,
+        /// The machine it works on (its project has a checkout there; default: the server). It starts once that's connected.
+        #[arg(long)]
+        machine: Option<String>,
         #[arg(long)]
         template: Option<String>,
         /// A template field's value (field=value; again for more).
@@ -803,7 +806,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
             let queue = |p: &reagent_store::Project, title: String, prompt: String, origin: &str, skills: Vec<String>, profile: Option<String>, kind: Option<String>, budget: Option<reagent_store::Budget>, home: Option<reagent_store::PersistentWorktree>, locks: Vec<String>| {
                 let store = store.clone();
                 let cwd = home.as_ref().map(|w| w.path.clone()).unwrap_or_else(|| p.path.clone());
-                let new = reagent_store::NewTask { project: p.slug.clone(), parent: None, title, prompt, origin: origin.into(), cwd, profile: profile.or(p.profile.clone()).unwrap_or(config.default_profile.clone()), budget: budget.unwrap_or_default(), skills, kind, home: home.map(|w| w.name), locks };
+                let new = reagent_store::NewTask { project: p.slug.clone(), parent: None, title, prompt, origin: origin.into(), cwd, profile: profile.or(p.profile.clone()).unwrap_or(config.default_profile.clone()), budget: budget.unwrap_or_default(), skills, kind, home: home.map(|w| w.name), machine: p.machine.clone(), locks };
                 async move {
                     let t = store.add_task(&new).await?;
                     store.set_state(&t.id, "queued", None).await?;
@@ -811,7 +814,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                 }
             };
             match cmd {
-                TaskCmd::Start { project, template, set, title, prompt, skills, profile, kind, worktree, locks } => {
+                TaskCmd::Start { project, machine, template, set, title, prompt, skills, profile, kind, worktree, locks } => {
                     let mut req = reagent_tools::app::StartTask { project, title, prompt, skills, profile, kind, worktree, locks, ..Default::default() };
                     if let Some(name) = template {
                         let p = if req.project.is_empty() { None } else { Some(store.project(&req.project).await?.ok_or_else(|| anyhow::anyhow!("no project {:?}", req.project))?) };
@@ -825,7 +828,9 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                     }
                     anyhow::ensure!(!req.project.is_empty(), "--project: which project?");
                     anyhow::ensure!(!req.prompt.trim().is_empty(), "--prompt or --template: what to do?");
-                    let p = store.project(&req.project).await?.ok_or_else(|| anyhow::anyhow!("no project {:?}", req.project))?;
+                    let machine = machine.as_deref().unwrap_or(reagent_store::SERVER);
+                    let p = store.project_on(&req.project, machine).await?.ok_or_else(|| anyhow::anyhow!("no project {:?}", req.project))?;
+                    anyhow::ensure!(!p.path.is_empty(), "{} has no checkout on {machine}", p.slug);
                     let locks = reagent_tools::locks::parse_all(&p.slug, &req.locks).map_err(anyhow::Error::msg)?.iter().map(reagent_tools::locks::Spec::label).collect();
                     let mut budget = req.budget.unwrap_or_default();
                     budget.tokens = budget.tokens.or(p.budget.tokens);
@@ -833,7 +838,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                     budget.minutes = budget.minutes.or(p.budget.minutes);
                     let kind_profile = req.kind.as_deref().and_then(|k| config.kind.get(k)).and_then(|k| k.profile.clone());
                     let home = match req.worktree.as_deref().filter(|w| !w.trim().is_empty()) {
-                        Some(n) => Some(reagent_tools::persistent::Worktrees { store: &store, data: &data, machine: reagent_machine::Machine::here(&data) }.get(&p.slug, n).await.map_err(anyhow::Error::msg)?),
+                        Some(n) => Some(store.persistent_worktree(&p.slug, machine, n).await?.ok_or_else(|| anyhow::anyhow!("{} has no persistent worktree {n:?} on {machine}", p.slug))?),
                         None => None,
                     };
                     let t = queue(&p, req.title.trim().to_string(), req.prompt, "cli", req.skills, req.profile.or(kind_profile), req.kind, Some(budget), home, locks).await?;
@@ -1043,7 +1048,7 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
         }
         Cmd::Worktree { cmd } => {
             let store = reagent_store::Store::open(&data.join("reagent.db")).await?;
-            let w = reagent_tools::persistent::Worktrees { store: &store, data: &data, machine: reagent_machine::Machine::here(&data) };
+            let w = reagent_tools::persistent::Worktrees { store: &store, machine: reagent_machine::Machine::here(&data) };
             let m = anyhow::Error::msg;
             let line = |i: &reagent_tools::persistent::WorktreeInfo| {
                 let ahead = i.ahead.map(|n| format!("{n} ahead")).unwrap_or_else(|| "?".into());

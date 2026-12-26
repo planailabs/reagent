@@ -38,6 +38,9 @@ pub struct Project {
     /// The machine this is about: `server` (the one reagent runs on), or another's name.
     #[serde(default = "server")]
     pub machine: String,
+    /// Its checkout's folder on the server, whichever machine this is about.
+    #[serde(skip)]
+    pub here: String,
     /// `central` or `repo`.
     pub memory: String,
     pub worktrees: String,
@@ -91,7 +94,7 @@ pub struct Checkout {
 }
 
 /// A project as it is on the machine $1.
-const PROJECTS: &str = "select p.*, coalesce(c.path, '') as path, $1 as machine from projects p left join checkouts c on c.project = p.slug and c.machine = $1";
+const PROJECTS: &str = "select p.*, coalesce(c.path, '') as path, $1 as machine, coalesce(h.path, '') as here from projects p left join checkouts c on c.project = p.slug and c.machine = $1 left join checkouts h on h.project = p.slug and h.machine = 'server'";
 
 /// A project's call evaluator settings (none: the defaults).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -176,6 +179,7 @@ impl Project {
             name: name.into(),
             path: path.into(),
             machine: server(),
+            here: path.into(),
             memory: "central".into(),
             worktrees: "central".into(),
             merge: "review".into(),
@@ -225,6 +229,9 @@ pub struct Worktree {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
 pub struct PersistentWorktree {
     pub project: String,
+    /// The machine it is on.
+    #[serde(default = "server")]
+    pub machine: String,
     pub name: String,
     pub path: String,
     pub branch: String,
@@ -269,6 +276,9 @@ pub struct Task {
     /// The persistent worktree it works in (none: the project folder).
     #[serde(default)]
     pub home: Option<String>,
+    /// The machine it works on: `server`, or another of the person's.
+    #[serde(default = "server")]
+    pub machine: String,
     /// The locks it takes when it starts (`deploy`, `db:shared`, `global:staging`).
     #[serde(default)]
     pub locks: Json<Vec<String>>,
@@ -320,6 +330,8 @@ pub struct NewTask {
     pub skills: Vec<String>,
     pub kind: Option<String>,
     pub home: Option<String>,
+    /// (Empty: the server.)
+    pub machine: String,
     pub locks: Vec<String>,
 }
 
@@ -1045,8 +1057,8 @@ impl Store {
     pub async fn add_task(&self, t: &NewTask) -> R<Task> {
         let id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
-            "insert into tasks (id, project, parent, title, prompt, origin, cwd, profile, budget, skills, kind, home, locks)
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+            "insert into tasks (id, project, parent, title, prompt, origin, cwd, profile, budget, skills, kind, home, locks, machine)
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(&id)
         .bind(&t.project)
@@ -1061,6 +1073,7 @@ impl Store {
         .bind(&t.kind)
         .bind(&t.home)
         .bind(Json(&t.locks))
+        .bind(if t.machine.is_empty() { SERVER } else { &t.machine })
         .execute(&self.pool)
         .await?;
         Ok(self.task(&id).await?.expect("just added"))
@@ -1128,31 +1141,31 @@ impl Store {
 
     /// Top-level tasks working in the project folder now (no persistent worktree, no own one).
     pub async fn tasks_in_folder(&self, project: &str) -> R<i64> {
-        sqlx::query_scalar("select count(*) from tasks where parent is null and state in ('running', 'waiting', 'paused') and project = $1 and home is null and worktree is null").bind(project).fetch_one(&self.pool).await
+        sqlx::query_scalar("select count(*) from tasks where parent is null and state in ('running', 'waiting', 'paused') and project = $1 and home is null and worktree is null and machine = 'server'").bind(project).fetch_one(&self.pool).await
     }
 
     /// Top-level tasks working in a persistent worktree now (running, waiting or paused).
-    pub async fn tasks_in_home(&self, project: &str, home: &str) -> R<i64> {
-        sqlx::query_scalar("select count(*) from tasks where parent is null and state in ('running', 'waiting', 'paused') and project = $1 and home = $2").bind(project).bind(home).fetch_one(&self.pool).await
+    pub async fn tasks_in_home(&self, project: &str, machine: &str, home: &str) -> R<i64> {
+        sqlx::query_scalar("select count(*) from tasks where parent is null and state in ('running', 'waiting', 'paused') and project = $1 and home = $2 and machine = $3").bind(project).bind(home).bind(machine).fetch_one(&self.pool).await
     }
 
     /// Tasks that worked or work in a persistent worktree, newest first.
-    pub async fn home_tasks(&self, project: &str, home: &str) -> R<Vec<Task>> {
-        sqlx::query_as("select * from tasks where project = $1 and home = $2 order by created desc limit 200").bind(project).bind(home).fetch_all(&self.pool).await
+    pub async fn home_tasks(&self, project: &str, machine: &str, home: &str) -> R<Vec<Task>> {
+        sqlx::query_as("select * from tasks where project = $1 and home = $2 and machine = $3 order by created desc limit 200").bind(project).bind(home).bind(machine).fetch_all(&self.pool).await
     }
 
     // --- persistent worktrees -------------------------------------------
 
-    pub async fn persistent_worktrees(&self, project: &str) -> R<Vec<PersistentWorktree>> {
-        sqlx::query_as("select * from persistent_worktrees where project = $1 order by name").bind(project).fetch_all(&self.pool).await
+    pub async fn persistent_worktrees(&self, project: &str, machine: &str) -> R<Vec<PersistentWorktree>> {
+        sqlx::query_as("select * from persistent_worktrees where project = $1 and machine = $2 order by name").bind(project).bind(machine).fetch_all(&self.pool).await
     }
 
-    pub async fn persistent_worktree(&self, project: &str, name: &str) -> R<Option<PersistentWorktree>> {
-        sqlx::query_as("select * from persistent_worktrees where project = $1 and name = $2").bind(project).bind(name).fetch_optional(&self.pool).await
+    pub async fn persistent_worktree(&self, project: &str, machine: &str, name: &str) -> R<Option<PersistentWorktree>> {
+        sqlx::query_as("select * from persistent_worktrees where project = $1 and name = $2 and machine = $3").bind(project).bind(name).bind(machine).fetch_optional(&self.pool).await
     }
 
     pub async fn add_persistent_worktree(&self, w: &PersistentWorktree) -> R<()> {
-        sqlx::query("insert into persistent_worktrees (project, name, path, branch, base, sharing, adopted) values ($1, $2, $3, $4, $5, $6, $7)")
+        sqlx::query("insert into persistent_worktrees (project, name, path, branch, base, sharing, adopted, machine) values ($1, $2, $3, $4, $5, $6, $7, $8)")
             .bind(&w.project)
             .bind(&w.name)
             .bind(&w.path)
@@ -1160,17 +1173,18 @@ impl Store {
             .bind(&w.base)
             .bind(&w.sharing)
             .bind(w.adopted)
+            .bind(&w.machine)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
-    pub async fn set_worktree_sharing(&self, project: &str, name: &str, sharing: Option<&str>) -> R<bool> {
-        Ok(sqlx::query("update persistent_worktrees set sharing = $3 where project = $1 and name = $2").bind(project).bind(name).bind(sharing).execute(&self.pool).await?.rows_affected() > 0)
+    pub async fn set_worktree_sharing(&self, project: &str, machine: &str, name: &str, sharing: Option<&str>) -> R<bool> {
+        Ok(sqlx::query("update persistent_worktrees set sharing = $3 where project = $1 and name = $2 and machine = $4").bind(project).bind(name).bind(sharing).bind(machine).execute(&self.pool).await?.rows_affected() > 0)
     }
 
-    pub async fn remove_persistent_worktree(&self, project: &str, name: &str) -> R<bool> {
-        Ok(sqlx::query("delete from persistent_worktrees where project = $1 and name = $2").bind(project).bind(name).execute(&self.pool).await?.rows_affected() > 0)
+    pub async fn remove_persistent_worktree(&self, project: &str, machine: &str, name: &str) -> R<bool> {
+        Ok(sqlx::query("delete from persistent_worktrees where project = $1 and name = $2 and machine = $3").bind(project).bind(name).bind(machine).execute(&self.pool).await?.rows_affected() > 0)
     }
 
     /// Queued tasks, oldest first.
@@ -1194,6 +1208,17 @@ impl Store {
             .bind(finished)
             .execute(&self.pool)
             .await?;
+        Ok(())
+    }
+
+    /// A running task waits for its machine.
+    pub async fn wait_for_machine(&self, id: &str, wait: &serde_json::Value) -> R<bool> {
+        Ok(sqlx::query("update tasks set state = 'waiting', wait = $2, updated = unixepoch() where id = $1 and state = 'running'").bind(id).bind(Json(wait)).execute(&self.pool).await?.rows_affected() > 0)
+    }
+
+    /// Its machine is back: it goes on, if that's (still) what it waits for.
+    pub async fn machine_is_back(&self, id: &str) -> R<()> {
+        sqlx::query("update tasks set state = 'running', wait = null, updated = unixepoch() where id = $1 and state = 'waiting' and json_extract(wait, '$.kind') = 'machine'").bind(id).execute(&self.pool).await?;
         Ok(())
     }
 

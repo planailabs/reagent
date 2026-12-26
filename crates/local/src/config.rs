@@ -12,7 +12,8 @@ use serde::Deserialize;
 pub const DENY: [&str; 3] = ["~/.ssh/**", "~/.gnupg/**", "~/.aws/**"];
 
 const NEW: &str = r#"# This machine, served to a reagent elsewhere. Read again when it changes.
-# folder "/path" {}: a folder reagent may use (`reagent-local add` adds one).
+# folder "/path" {}: a folder reagent may use (`reagent-local add` adds one);
+# with { project = "site" }, the checkout of that project here.
 
 deny {
   # For the file tools. A command can still read what you can.
@@ -35,7 +36,10 @@ pub struct Config {
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Folder {}
+pub struct Folder {
+    /// The reagent project it's a checkout of.
+    pub project: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,17 +158,33 @@ impl Paths {
         write(&self.file(), &new)
     }
 
-    /// Registers a folder; false: it was already.
-    pub fn add(&self, folder: &Path) -> anyhow::Result<(PathBuf, bool)> {
+    /// The folders, as reagent is told of them.
+    pub fn folders(&self, c: &Config) -> Vec<reagent_machine::Folder> {
+        c.folder
+            .iter()
+            .map(|(k, f)| {
+                let p = expand(k);
+                reagent_machine::Folder { path: std::fs::canonicalize(&p).unwrap_or(p), project: f.project.clone() }
+            })
+            .collect()
+    }
+
+    /// Registers a folder (as a project's checkout); false: it was already.
+    pub fn add(&self, folder: &Path, project: Option<&str>) -> anyhow::Result<(PathBuf, bool)> {
         let f = std::fs::canonicalize(folder).map_err(|e| anyhow::anyhow!("{}: {e}", folder.display()))?;
         anyhow::ensure!(f.is_dir(), "{} isn't a folder", f.display());
         anyhow::ensure!(f.parent().is_some(), "not the whole disk: register the folders it's about");
         let name = f.to_str().ok_or_else(|| anyhow::anyhow!("{} isn't UTF-8", f.display()))?;
-        let text = self.text()?;
-        if self.parse(&text)?.folder.keys().any(|k| same(k, &f)) {
-            return Ok((f, false));
+        let mut text = self.text()?;
+        if let Some((_, old)) = self.parse(&text)?.folder.iter().find(|(k, _)| same(k, &f)) {
+            if project.is_none() || old.project.as_deref() == project {
+                return Ok((f, false));
+            }
+            self.remove(&f)?;
+            text = self.text()?;
         }
-        let new = format!("{}{}folder {} {{}}\n", text, if text.ends_with('\n') { "" } else { "\n" }, quoted(name));
+        let body = project.map(|p| format!(" project = {} ", quoted(p))).unwrap_or_default();
+        let new = format!("{}{}folder {} {{{body}}}\n", text, if text.ends_with('\n') { "" } else { "\n" }, quoted(name));
         self.parse(&new)?;
         write(&self.file(), &new)?;
         Ok((f, true))
@@ -215,7 +235,9 @@ mod tests {
         assert_eq!(p.token().unwrap(), "rgm_1");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(p.token_file()).unwrap().permissions().mode() & 0o777, 0o600);
-        assert!(p.add(&site).unwrap().1 && !p.add(&site).unwrap().1, "once");
+        assert!(p.add(&site, None).unwrap().1 && !p.add(&site, None).unwrap().1, "once");
+        assert!(p.add(&site, Some("site")).unwrap().1 && !p.add(&site, None).unwrap().1, "it says of which project now");
+        assert_eq!(p.folders(&p.load().unwrap()), [reagent_machine::Folder { path: site.clone(), project: Some("site".into()) }]);
         let by_hand = std::fs::read_to_string(p.file()).unwrap() + "# mine\n";
         std::fs::write(p.file(), by_hand).unwrap();
         p.sign_in("https://two.example", "rgm_2").unwrap();
@@ -230,10 +252,10 @@ mod tests {
         assert!(p.load().unwrap().folder.is_empty() && p.remove(&site).is_err());
         assert!(std::fs::read_to_string(p.file()).unwrap().contains("# mine"), "what was written by hand stays");
         // The config and the token stay denied when the folder they're in is registered.
-        p.add(&root).unwrap();
+        p.add(&root, None).unwrap();
         let l = p.limits(&p.load().unwrap()).unwrap();
         assert!(l.place(&root.join("else")).is_ok() && l.place(&p.token_file()).is_err() && l.place(&p.file()).is_err());
-        assert!(p.add(Path::new("/")).is_err());
+        assert!(p.add(Path::new("/"), None).is_err());
         assert!(p.parse("servr = \"x\"").is_err(), "a typo is an error");
     }
 }

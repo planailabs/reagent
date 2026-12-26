@@ -191,6 +191,8 @@ pub struct Spawn {
     pub kind: Option<String>,
     /// A persistent worktree of its project to work in (default: yours, in this project; "": the project folder).
     pub worktree: Option<String>,
+    /// The machine it works on, one its project has a checkout on (default: yours). Another than yours: the person is asked first.
+    pub machine: Option<String>,
     /// Locks it takes when it starts (`deploy`, `db:shared`, `global:staging`): your task tree's, so what you hold it has already.
     #[serde(default)]
     pub locks: Vec<String>,
@@ -356,17 +358,17 @@ impl SkillTools {
     #[tool(description = "The skills you have: name, description, where it's from.")]
     async fn skill_list(&self, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
-        let s = self.0.skills_for(Path::new(&t.cwd), &p).await?;
+        let s = self.0.skills_for(&self.0.machine(&t), Path::new(&t.cwd), &p).await?;
         Ok(if s.is_empty() { "no skills (they live in .agents/skills/<name>/SKILL.md)".into() } else { s.iter().map(|s| format!("{} ({}) — {}", s.name, s.source, s.description)).collect::<Vec<_>>().join("\n") })
     }
 
     #[tool(description = "Load a skill: its instructions, its folder and the files in it (read them with fs.read, run its scripts with shell.exec).")]
     async fn skill_load(&self, Parameters(a): Parameters<SkillName>, ctx: RequestContext<RoleServer>) -> Result<String, String> {
         let (t, p) = caller(&self.0, &ctx).await?;
-        let skills = self.0.skills_for(Path::new(&t.cwd), &p).await?;
+        let skills = self.0.skills_for(&self.0.machine(&t), Path::new(&t.cwd), &p).await?;
         let s = skills.iter().find(|s| s.name == a.name).ok_or_else(|| format!("no skill {:?} (skills.skill_list lists them)", a.name))?;
-        let (body, files) = self.0.machine(&t).skill(&s.dir).await?;
-        Ok(format!("# Skill {} (in {})\n\n{body}{}", s.name, s.dir.display(), if files.is_empty() { String::new() } else { format!("\n\nFiles: {}", files.join(", ")) }))
+        let (body, files, dir) = self.0.load_skill(&t, s).await?;
+        Ok(format!("# Skill {} (in {})\n\n{body}{}", s.name, dir.display(), if files.is_empty() { String::new() } else { format!("\n\nFiles: {}", files.join(", ")) }))
     }
 }
 
@@ -417,6 +419,7 @@ impl TaskTools {
                 values: a.values,
                 unlimited: vec![],
                 worktree: a.worktree,
+                machine: a.machine,
                 locks: a.locks,
                 on_busy: a.on_busy,
                 cwd: None,

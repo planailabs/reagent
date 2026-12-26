@@ -22,6 +22,11 @@ pub type Stream = Box<dyn Duplex>;
 /// How a supervisor is reached.
 pub type Connect = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Stream, String>> + Send>> + Send + Sync>;
 
+/// How requests are made when there's more to it than a stream.
+pub type Caller = Arc<dyn Fn(Request) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> + Send + Sync>;
+/// What gets the `{"event": …}` lines.
+pub type Events = Box<dyn Fn(Value) + Send>;
+
 type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 /// Requests over a stream of JSON lines: `{"rid": n, …}` answered by
@@ -37,7 +42,7 @@ pub struct Rpc {
 
 impl Rpc {
     /// `events` gets the `{"event": …}` lines; `gone` is what who still waits is told when the stream ends.
-    pub fn new(s: Stream, events: Option<broadcast::Sender<Event>>, gone: &'static str) -> Rpc {
+    pub fn new(s: Stream, events: Option<Events>, gone: &'static str) -> Rpc {
         let (r, mut w) = tokio::io::split(s);
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Default::default();
@@ -59,8 +64,8 @@ impl Rpc {
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                 if let Some(e) = v.get("event") {
-                    if let (Some(tx), Ok(e)) = (&events, serde_json::from_value::<Event>(e.clone())) {
-                        let _ = tx.send(e);
+                    if let Some(f) = &events {
+                        f(e.clone());
                     }
                     continue;
                 }
@@ -111,10 +116,37 @@ impl Rpc {
     }
 }
 
-const GONE: &str = "the supervisor went away";
+pub const GONE: &str = "the supervisor went away";
+
+/// Puts `<prefix>:` in front of the job and terminal ids of an answer or an
+/// event, or (`add` false) takes it off those of a request.
+fn mark(v: &mut Value, prefix: &str, add: bool) {
+    match v {
+        Value::Array(all) => all.iter_mut().for_each(|v| mark(v, prefix, add)),
+        Value::Object(o) => {
+            for k in ["id", "job", "pty"] {
+                match o.get_mut(k) {
+                    Some(Value::String(id)) => {
+                        *id = if add { format!("{prefix}:{id}") } else { id.strip_prefix(prefix).and_then(|r| r.strip_prefix(':')).unwrap_or(id).to_string() };
+                    }
+                    Some(inner) => mark(inner, prefix, add),
+                    None => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+enum Via {
+    Stream(Connect),
+    Calls(Caller),
+}
 
 pub struct Client {
-    connect: Connect,
+    via: Via,
+    /// In front of every id: whose supervisor it is (`laptop:j12`).
+    prefix: Option<String>,
     conn: Mutex<Option<Arc<Rpc>>>,
     /// Every job's end (`Event::Exit`), from the request connection.
     exits: broadcast::Sender<Event>,
@@ -127,12 +159,21 @@ impl Client {
         Self::over(Arc::new(move || {
             let socket = socket.clone();
             Box::pin(async move { UnixStream::connect(&socket).await.map(|s| Box::new(s) as Stream).map_err(|e| e.to_string()) })
-        }))
+        }), None)
     }
 
-    /// A client for a supervisor reached some other way.
-    pub fn over(connect: Connect) -> Arc<Self> {
-        Arc::new(Client { connect, conn: Mutex::new(None), exits: broadcast::channel(1024).0 })
+    fn with(via: Via, prefix: Option<String>) -> Arc<Self> {
+        Arc::new(Client { via, prefix, conn: Mutex::new(None), exits: broadcast::channel(1024).0 })
+    }
+
+    /// A client for a supervisor reached some other way; with a prefix, its ids carry it.
+    pub fn over(connect: Connect, prefix: Option<&str>) -> Arc<Self> {
+        Self::with(Via::Stream(connect), prefix.map(Into::into))
+    }
+
+    /// A client whose requests `f` makes (no events).
+    pub fn through(f: Caller) -> Arc<Self> {
+        Self::with(Via::Calls(f), None)
     }
 
     /// Every job's end, as the supervisor reports it.
@@ -141,10 +182,32 @@ impl Client {
     }
 
     async fn open(&self, events: broadcast::Sender<Event>) -> Result<Rpc, String> {
-        (self.connect)().await.map(|s| Rpc::new(s, Some(events), GONE)).map_err(|e| format!("the supervisor can't be reached: {e}"))
+        let Via::Stream(connect) = &self.via else { return Err("no events this way".into()) };
+        let s = connect().await.map_err(|e| format!("the supervisor can't be reached: {e}"))?;
+        let prefix = self.prefix.clone();
+        let hear: Events = Box::new(move |mut e| {
+            if let Some(p) = &prefix {
+                mark(&mut e, p, true);
+            }
+            if let Ok(e) = serde_json::from_value(e) {
+                let _ = events.send(e);
+            }
+        });
+        Ok(Rpc::new(s, Some(hear), GONE))
+    }
+
+    fn asked(&self, req: &Request) -> Value {
+        let mut v = serde_json::to_value(req).unwrap();
+        if let Some(p) = &self.prefix {
+            mark(&mut v, p, false);
+        }
+        v
     }
 
     pub async fn call(&self, req: Request) -> Result<Value, String> {
+        if let Via::Calls(f) = &self.via {
+            return f(req).await;
+        }
         let rpc = {
             let mut c = self.conn.lock().await;
             match c.as_ref().filter(|c| c.alive()) {
@@ -158,7 +221,11 @@ impl Client {
                 }
             }
         };
-        rpc.call(serde_json::to_value(&req).unwrap()).await
+        let mut v = rpc.call(self.asked(&req)).await?;
+        if let Some(p) = &self.prefix {
+            mark(&mut v, p, true);
+        }
+        Ok(v)
     }
 
     /// A stream of a job's output or a terminal's bytes, on its own connection
@@ -166,7 +233,7 @@ impl Client {
     pub async fn stream(&self, job: Option<&str>, pty: Option<&str>) -> Result<broadcast::Receiver<Event>, String> {
         let (tx, rx) = broadcast::channel(4096);
         let rpc = self.open(tx.clone()).await?;
-        rpc.call(serde_json::to_value(Request::Subscribe { job: job.map(Into::into), pty: pty.map(Into::into), exits: false }).unwrap()).await?;
+        rpc.call(self.asked(&Request::Subscribe { job: job.map(Into::into), pty: pty.map(Into::into), exits: false })).await?;
         // The connection lives while someone listens; its end ends the stream.
         tokio::spawn(async move {
             while tx.receiver_count() > 0 && rpc.alive() {

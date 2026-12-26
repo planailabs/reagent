@@ -120,7 +120,7 @@ async fn places(store: &reagent_store::Store, p: &Project) -> Vec<(String, PathB
         return vec![];
     }
     let mut all = vec![(String::new(), PathBuf::from(&p.path))];
-    for w in store.persistent_worktrees(&p.slug).await.unwrap_or_default() {
+    for w in store.persistent_worktrees(&p.slug, reagent_store::SERVER).await.unwrap_or_default() {
         all.push((w.name, PathBuf::from(w.path)));
     }
     all
@@ -316,7 +316,7 @@ async fn start_fixer(app: &App, p: &Project, sy: &Sync, o: &Outcome) -> Result<T
 
 /// Top-level tasks working in a place now.
 async fn busy(app: &App, project: &str, place: &str) -> i64 {
-    if place.is_empty() { app.store.tasks_in_folder(project).await } else { app.store.tasks_in_home(project, place).await }.unwrap_or(1)
+    if place.is_empty() { app.store.tasks_in_folder(project).await } else { app.store.tasks_in_home(project, reagent_store::SERVER, place).await }.unwrap_or(1)
 }
 
 async fn save(app: &App, s: &GitSync, st: &SyncState) {
@@ -457,7 +457,7 @@ pub fn place_of(s: &str) -> &str {
 pub async fn put(store: &reagent_store::Store, p: &Project, mut v: GitSync) -> Result<GitSync, String> {
     v.project = p.slug.clone();
     v.place = place_of(&v.place).to_string();
-    if !v.place.is_empty() && store.persistent_worktree(&p.slug, &v.place).await.map_err(|e| e.to_string())?.is_none() {
+    if !v.place.is_empty() && store.persistent_worktree(&p.slug, reagent_store::SERVER, &v.place).await.map_err(|e| e.to_string())?.is_none() {
         return Err(format!("{} has no persistent worktree {:?}", p.slug, v.place));
     }
     v.remote = v.remote.filter(|r| !r.trim().is_empty());

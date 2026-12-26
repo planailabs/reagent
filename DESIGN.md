@@ -320,7 +320,7 @@ Named in: a task's start (`StartTask.locks`, `on_busy`: the web UI's new task fo
 
 ## Machines (planned)
 
-Being built: Order of work, below, says what is done; until step 9 no task runs anywhere but on the server. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
+Being built: Order of work, below, says what is done; the web UI doesn't show machines everywhere yet. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
 
 | | |
 |---|---|
@@ -339,7 +339,7 @@ Being built: Order of work, below, says what is done; until step 9 no task runs 
 
 **Checkouts.** A project has at most one checkout per machine (`checkouts`: project, machine, path, secrets), the server's being machine `server`; it may have none there. Memory, rules, history and settings are the project's, on every machine. A task records its `machine`; its subtasks and merge reviews run there too. `task_spawn(machine)` may name another one the project has a checkout on: that always asks the person, whatever the rules or the evaluator say. Branches don't travel between machines by themselves (push and fetch do that). At first only on the server: triggers, services, cron and git sync.
 
-**Persistent worktrees** work on a machine as on the server (made or adopted, a task's `home`, merges coming home, `shared` or `exclusive`, the diff and merge in the UI). Each belongs to one checkout: `persistent_worktrees` gets a `machine`, and a name is unique per project and machine, so `release` may exist on the laptop and on the server. Naming one means the one on the task's machine. They're under `reagent-local`'s data folder (`worktrees/<project>/persistent/<name>`), or in the repo if the project's `worktrees` is `repo`; an adopted one stays where it is, and `reagent-local` asks for its folder to be registered if it's outside the registered ones. While the machine is away its worktrees are listed with what was last known of them, marked so, and can't be merged or removed.
+**Persistent worktrees** work on a machine as on the server (made or adopted, a task's `home`, merges coming home, `shared` or `exclusive`, the diff and merge in the UI). Each belongs to one checkout: `persistent_worktrees` gets a `machine`, and a name is unique per project and machine, so `release` may exist on the laptop and on the server. Naming one means the one on the task's machine. They're under `reagent-local`'s data folder (`worktrees/<project>/persistent/<name>`), or in the repo if the project's `worktrees` is `repo`; an adopted one stays where it is, and `reagent-local` asks for its folder to be registered if it's outside the registered ones. While the machine is away its worktrees are listed as away (branch and base, not how they are now), and can't be merged or removed.
 
 **The connection.** `reagent-local` opens a WebSocket to `/api/machine/connect` with its machine token, and says its version, protocol, system and checkouts. Requests come over it as JSON (`rid`, as the supervisor's). For the supervisor's protocol and each live stream the server asks for another one (`dial`), which `reagent-local` opens and joins to its supervisor's Unix socket: no multiplexing of our own, and TCP slows a fast stream down without holding up the rest. Pings every 20 s; without an answer for 60 s the machine is offline. It reconnects by itself, backing off to 30 s. Another protocol version is refused, saying which side is older; `reagent-local update` fetches the server's build.
 
@@ -389,14 +389,14 @@ One commit each (with its tests, and this document), every one leaving reagent w
 *Tasks on machines*
 
 8. (done) `checkouts` (migration: `projects.path` moves there). `projects` must be rebuilt, since SQLite can't drop a unique column, and dropping the old table **deletes every task through `on delete cascade`** unless foreign keys are off, which only works outside a transaction: the file starts with `-- no-transaction`, switches them off, does the rebuild in its own transaction with `foreign_key_check`, and switches them on again. Tested on a filled database; reagent copies reagent.db before any upgrade (`reagent.db.before-<n>`, by the first migration it lacks), to go back to.
-9. `tasks.machine`; starting there by the UI, the APIs and the CLI; `task_spawn(machine)` and its approval; skills copied.
-10. Persistent worktrees on machines: `persistent_worktrees.machine` in its primary key (migration: the table rebuilt; nothing references it), making, adopting, merging and removing there, `--machine` in the CLI, exclusive ones queuing per machine.
+9. (done) `tasks.machine`; starting there by the UI, the APIs and the CLI; `task_spawn(machine)` and its approval; skills copied.
+10. (done) Persistent worktrees on machines: `persistent_worktrees.machine` in its primary key (migration: the table rebuilt; nothing references it), making, adopting, merging and removing there over the API (the CLI, another process, only reaches the server's), exclusive ones queuing per machine.
 11. Web UI: the machine picker, a project's checkouts and their persistent worktrees, a machine's state, where a task runs.
 
 *Away and back*
 
-12. Keys and retries; tests that cut the connection before a request arrives, while it runs, and before its answer.
-13. The last context kept for a machine that is away, `waiting` for a machine, its notification, missed job ends, terminals attached again.
+12. (done) Keys and retries; tests that cut the connection before a request arrives, while it runs, and before its answer.
+13. (done) The last context kept for a machine that is away, `waiting` for a machine, its notification, missed job ends, terminals attached again.
 
 *Shipping*
 

@@ -44,6 +44,7 @@ fn stamp(p: &Paths) -> Option<std::time::SystemTime> {
 }
 
 fn apply(p: &Paths, host: &Host, c: &Config) -> anyhow::Result<()> {
+    host.set_folders(p.folders(c));
     host.set_limits(p.limits(c).map_err(|e| anyhow::anyhow!("{}: {e}", p.file().display()))?);
     Ok(())
 }
