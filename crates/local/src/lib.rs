@@ -2,7 +2,9 @@
 //! out to it, so nothing here listens.
 
 pub mod config;
+pub mod install;
 mod serve;
+mod update;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +18,8 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-pub use serve::{running, serve};
+pub use serve::{NotLetIn, running, serve};
+pub use update::update;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 

@@ -24,6 +24,8 @@ rpassword.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+nix = { workspace = true, features = ["user"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 tracing.workspace = true

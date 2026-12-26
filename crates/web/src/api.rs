@@ -70,6 +70,8 @@ pub fn routes(eps: &Endpoints) -> Router<S> {
         .route("/api/machines", get(machines).post(add_machine))
         .route("/api/machines/{name}", delete(revoke_machine))
         .route("/api/machines/{name}/folders", get(machine_folders))
+        .route("/api/local", get(local_builds))
+        .route("/api/local/{target}", get(local_build))
         .route("/api/projects/{project}/checkouts/{machine}", axum::routing::put(put_checkout).delete(remove_checkout))
         .route("/api/mcp/{name}/oauth", post(oauth_start))
         .route("/oauth/callback", get(oauth_callback))
@@ -693,6 +695,16 @@ async fn put_checkout(State(s): State<S>, Path((project, machine)): Path<(String
 async fn remove_checkout(State(s): State<S>, Path((project, machine)): Path<(String, String)>) -> R {
     s.w.app.remove_checkout(&project, &machine).await?;
     Ok(Json(json!({"removed": true})))
+}
+
+/// The targets reagent-local can be downloaded for.
+async fn local_builds(State(s): State<S>) -> R {
+    Ok(Json(json!(crate::machine::builds(&s.w.app.paths.data))))
+}
+
+async fn local_build(State(s): State<S>, Path(target): Path<String>) -> Result<Response, E> {
+    let b = crate::machine::build(&s.w.app.paths.data, &target).ok_or_else(|| E(StatusCode::NOT_FOUND, format!("no reagent-local for {target}")))?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/octet-stream"), (axum::http::header::CONTENT_DISPOSITION, "attachment; filename=\"reagent-local\"")], b).into_response())
 }
 
 /// The folders registered on a machine (it must be connected).

@@ -5,6 +5,7 @@ import { del, get, post } from "../lib/api.js";
 
 const live = inject("live");
 const machines = ref([]);
+const builds = ref([]);
 const name = ref("");
 const made = ref(null);
 const error = ref("");
@@ -33,7 +34,10 @@ async function revoke(m) {
   await load();
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  builds.value = await get("/api/local").catch(() => []);
+});
 watch(() => live.tick, load);
 </script>
 
@@ -49,13 +53,14 @@ watch(() => live.tick, load);
         <td><button @click="revoke(m.name)">revoke</button></td>
       </tr>
     </table>
+    <div v-if="builds.length" class="dim">reagent-local for: <template v-for="(b, i) in builds" :key="b">{{ i ? ", " : "" }}<a :href="`/api/local/${b}`" download="reagent-local">{{ b }}</a></template></div>
     <form class="row" @submit.prevent="add">
       <input v-model="name" placeholder="a name (laptop)" aria-label="machine name" required />
       <button type="submit">add a machine</button>
     </form>
     <div v-if="made" class="err" aria-label="new machine token">
       the token for <span class="hi">{{ made.name }}</span> (shown only now): <code>{{ made.token }}</code>
-      <div class="dim">on {{ made.name }}: <code>reagent-local login {{ origin }}</code> asks for it; then <code>reagent-local add --project &lt;id&gt;</code> in a project's folder, and <code>reagent-local serve</code></div>
+      <div class="dim">on {{ made.name }}: <code>reagent-local login {{ origin }}</code> asks for it; then <code>reagent-local add --project &lt;id&gt;</code> in a project's folder, and <code>reagent-local serve</code> (<code>install</code>: always)</div>
     </div>
   </div>
 </template>

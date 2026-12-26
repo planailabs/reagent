@@ -9,6 +9,18 @@ use reagent_machine::Host;
 use crate::config::{Config, Paths};
 use crate::{Ended, connect};
 
+/// This machine isn't let in: serving again doesn't help.
+#[derive(Debug)]
+pub struct NotLetIn(String);
+
+impl std::fmt::Display for NotLetIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotLetIn {}
+
 const LONGEST: Duration = Duration::from_secs(30);
 
 /// Taken while one serves.
@@ -91,7 +103,7 @@ pub async fn serve(p: &Paths, exe: &Path) -> anyhow::Result<()> {
             let since = Instant::now();
             tracing::info!(server, "connecting");
             match connect(&server, &token, host.clone()).await {
-                Ended::Refused(why) => anyhow::bail!("{server} doesn't let this machine in: {why}"),
+                Ended::Refused(why) => return Err(NotLetIn(format!("{server} doesn't let this machine in: {why}")).into()),
                 Ended::Lost(why) => {
                     if since.elapsed() > LONGEST {
                         wait = Duration::from_secs(1);

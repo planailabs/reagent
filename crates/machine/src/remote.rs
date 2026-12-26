@@ -139,7 +139,8 @@ impl Remote {
         let hello: Hello = serde_json::from_value(said).map_err(|e| format!("its hello: {e}"))?;
         if hello.protocol != mine.protocol {
             let older = if hello.protocol < mine.protocol { format!("reagent-local on {name}") } else { "reagent (the server)".into() };
-            let why = format!("{older} is older: update it (reagent {} speaks protocol {}, reagent-local {} protocol {})", mine.version, mine.protocol, hello.version, hello.protocol);
+            let how = if hello.protocol < mine.protocol { " (`reagent-local update` there)" } else { "" };
+            let why = format!("{older} is older: update it{how} (reagent {} speaks protocol {}, reagent-local {} protocol {})", mine.version, mine.protocol, hello.version, hello.protocol);
             let _ = tokio::time::timeout(PATIENCE, rpc.call(json!({"ask": Ask::Refused(why.clone())}))).await;
             return Err(why);
         }

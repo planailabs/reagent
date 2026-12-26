@@ -9,7 +9,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cd "$root"
-nix develop -c sh -c 'cd webui && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null && cd .. && cargo build --release -q -p reagent --target "$REAGENT_MUSL_TARGET" && cp "target/$REAGENT_MUSL_TARGET/release/reagent" '"$tmp/reagent"
+cp "$(deploy/build.sh | tail -n 1)" "$tmp/reagent"
 file "$tmp/reagent" | grep -q 'static' || { echo "not a static binary" >&2; exit 1; }
 incus file push "$tmp/reagent" "$c/root/reagent.new"
 incus file push deploy/nixos-container.nix "$c/etc/nixos/reagent.nix"

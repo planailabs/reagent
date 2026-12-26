@@ -58,3 +58,39 @@ fn signing_in() {
     assert!(!ok && s.contains("can't be reached") && !s.contains("panicked"), "{s}");
     assert!(!t.path().join("config/token").exists(), "nothing is kept of a sign-in that failed");
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_user_unit_is_installed_and_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().canonicalize().unwrap();
+    // A systemctl of our own: it only notes what it's asked.
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::write(root.join("bin/systemctl"), format!("#!/bin/sh\necho \"$@\" >> '{}'\n", root.join("asked").display())).unwrap();
+    std::fs::set_permissions(root.join("bin/systemctl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let go = |arg: &str| {
+        let o = Command::new(env!("CARGO_BIN_EXE_reagent-local"))
+            .arg(arg)
+            .env("HOME", &root)
+            .env_remove("XDG_CONFIG_HOME")
+            .env("PATH", format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap()))
+            .env("REAGENT_LOCAL_CONFIG", root.join("config"))
+            .env("REAGENT_LOCAL_DATA", root.join("data"))
+            .output()
+            .unwrap();
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let (ok, s) = go("install");
+    assert!(!ok && s.contains("sign in first"), "{s}");
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    std::fs::write(root.join("config/config.hcl"), "server = \"http://localhost:1\"\n").unwrap();
+    std::fs::write(root.join("config/token"), "rgm_x").unwrap();
+    assert!(go("install").0);
+    let unit = root.join(".config/systemd/user/reagent-local.service");
+    let text = std::fs::read_to_string(&unit).unwrap();
+    assert!(text.contains("reagent-local\" serve\n") && text.contains(&format!("REAGENT_LOCAL_DATA={}", root.join("data").display())), "{text}");
+    assert!(go("uninstall").0 && !unit.exists());
+    assert!(go("uninstall").1.contains("wasn't installed"));
+    assert_eq!(std::fs::read_to_string(root.join("asked")).unwrap(), "--user daemon-reload\n--user enable reagent-local.service\n--user restart reagent-local.service\n--user disable --now reagent-local.service\n--user daemon-reload\n");
+}

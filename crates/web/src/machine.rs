@@ -25,8 +25,35 @@ const PING: Duration = Duration::from_secs(20);
 const SILENT: Duration = Duration::from_secs(60);
 const BUFFER: usize = 256 * 1024;
 
+/// reagent-local for the person's machines, as built with this reagent (`deploy/build.sh`).
+#[derive(rust_embed::Embed)]
+#[folder = "../../dist/local"]
+#[allow_missing = true]
+struct Built;
+
+const NAME: &str = "reagent-local-";
+
+/// The targets there's a build for (`x86_64-linux`): those built in, and those in `<data>/local/`.
+pub fn builds(data: &std::path::Path) -> Vec<String> {
+    let there = std::fs::read_dir(data.join("local")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+    let mut all: Vec<String> = Built::iter().map(|f| f.to_string()).chain(there).filter_map(|f| f.strip_prefix(NAME).map(String::from)).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+/// A target's build (`<data>/local/` first).
+pub fn build(data: &std::path::Path, target: &str) -> Option<Vec<u8>> {
+    // Only what's listed: a name, not a path.
+    if !builds(data).iter().any(|t| t == target) {
+        return None;
+    }
+    let name = format!("{NAME}{target}");
+    std::fs::read(data.join("local").join(&name)).ok().or_else(|| Built::get(&name).map(|f| f.data.into_owned()))
+}
+
 pub fn routes() -> Router<S> {
-    Router::new().route("/api/machine/connect", get(connect)).route("/api/machine/stream/{id}", get(stream))
+    Router::new().route("/api/machine/update/{target}", get(update)).route("/api/machine/connect", get(connect)).route("/api/machine/stream/{id}", get(stream))
 }
 
 /// The hash of the token a request carries, and whose it is.
@@ -94,6 +121,29 @@ async fn stream(State(s): State<S>, headers: HeaderMap, Path(id): Path<String>, 
             // It goes with the machine's connection.
             pump(ws, far, remote.stop.child_token()).await;
         }
+    })
+}
+
+/// A build of reagent-local for the machine: its sha256, then its bytes.
+async fn update(State(s): State<S>, headers: HeaderMap, Path(target): Path<String>, ws: WebSocketUpgrade) -> Response {
+    if let Err(r) = machine(&s, &headers).await {
+        return r;
+    }
+    let data = s.w.app.paths.data.clone();
+    let Ok(Some(b)) = tokio::task::spawn_blocking(move || build(&data, &target)).await else {
+        return (StatusCode::NOT_FOUND, "no reagent-local for that").into_response();
+    };
+    ws.on_upgrade(move |mut ws| async move {
+        use sha2::Digest;
+        let sha: String = sha2::Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect();
+        let _ = ws.send(Message::Text(sha.into())).await;
+        for part in b.chunks(64 * 1024) {
+            // (It has the same one already: it's gone.)
+            if ws.send(Message::Binary(part.to_vec().into())).await.is_err() {
+                return;
+            }
+        }
+        let _ = ws.send(Message::Close(None)).await;
     })
 }
 

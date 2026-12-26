@@ -394,3 +394,35 @@ async fn subtasks_and_persistent_worktrees_on_machines() {
     assert!(!Path::new(&there.worktree.path).exists() && Path::new(&here.worktree.path).exists());
     r.run.app.remove_checkout("site", "laptop").await.unwrap();
 }
+
+#[tokio::test]
+async fn reagent_local_takes_the_server_s_build_if_it_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = start().await;
+    let token = reagent_web::auth::machine_token();
+    r.run.app.store.add_machine("laptop", &reagent_web::auth::token_hash(&token)).await.unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let exe = d.path().join("reagent-local");
+    std::fs::write(&exe, "old").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let up = async || reagent_local::update(&r.run.web_url, &token, &exe).await;
+    let there = r.data.path().join("local");
+    std::fs::create_dir_all(&there).unwrap();
+    let build = there.join(format!("reagent-local-{}-{}", std::env::consts::ARCH, std::env::consts::OS));
+    // One that doesn't run isn't taken.
+    std::fs::write(&build, "#!/bin/sh\nexit 1\n").unwrap();
+    assert!(up().await.unwrap_err().to_string().contains("doesn't run here"));
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+    // Several frames long.
+    let new = format!("#!/bin/sh\nexit 0\n{}", "#\n".repeat(100_000));
+    std::fs::write(&build, &new).unwrap();
+    assert!(up().await.unwrap());
+    assert_eq!(std::fs::read_to_string(&exe).unwrap(), new);
+    assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
+    assert!(!up().await.unwrap(), "the same already");
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1, "nothing left over");
+    assert!(reagent_local::update(&r.run.web_url, "rgm_no", &exe).await.is_err());
+    // Without a login there's no download; a target is a name.
+    assert_eq!(reqwest::get(format!("{}/api/local", r.run.web_url)).await.unwrap().status(), 401);
+    assert_eq!(reagent_web::machine::build(r.data.path(), "../reagent.hcl"), None);
+}

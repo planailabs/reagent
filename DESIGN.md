@@ -362,7 +362,7 @@ It's read again when it changes (one that can't be read leaves the limits as the
 
 File tools and working directories stay in the registered folders and `reagent-local`'s own. A command can still reach whatever the user can: only a sandbox would contain it, and there is none.
 
-`reagent-local login <url>` (asks for the token; `http://` to another computer only with `--insecure`), `add [folder]` (`--project <id>` with step 8), `remove`, `list`, `status`, `serve`, `install` (a systemd user unit, a launchd agent on macOS), `update`.
+`reagent-local login <url>` (asks for the token; `http://` to another computer only with `--insecure`), `add [folder]` (`--project <id>` with step 8), `remove`, `list`, `status`, `serve`, `install` and `uninstall` (a systemd user unit, a launchd agent on macOS; restarting it leaves its supervisor, and so the commands, running), `update` (the server's build for this machine, over the machine's token: checked by its sha256, tried, then put in place at once; the service is restarted). The first one is downloaded from the settings page.
 
 **Tokens.** A machine's token is made in the settings or with `reagent machine add <name>`, shown once, kept hashed (`machines`), revocable (which cuts its connection). It only lets that machine be served: it can't call the API. Nor is it an API token, which counts as an agent outside.
 
@@ -400,7 +400,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 
 *Shipping*
 
-14. Static x86-64 and arm64 builds, `install`, `update`. The runner is complete here.
+14. (done) Static x86-64 and arm64 builds, `install`, `update`. The runner is complete here.
 15. macOS build.
 
 *The terminal interface*: device tokens, then the interface; planned in detail once the runner has been used.
@@ -473,7 +473,7 @@ notify {
 
 ## Building
 
-`cargo build --release -p reagent --target $REAGENT_MUSL_TARGET` in the dev shell gives one static (musl, static-pie) binary with the web UI in it (build `webui` first); the dev shell carries the musl target and a static C toolchain for SQLite and the TLS crypto. subnet is used without its default features (no tool router: fastembed's ONNX runtime has no static musl build; no hub web UI). `deploy/push.sh` copies just that binary.
+`cargo build --release -p reagent --target $REAGENT_MUSL_TARGET` in the dev shell gives one static (musl, static-pie) binary with the web UI in it (build `webui` first); the dev shell carries the musl target and a static C toolchain for SQLite and the TLS crypto. subnet is used without its default features (no tool router: fastembed's ONNX runtime has no static musl build; no hub web UI). `deploy/build.sh` builds the release: first reagent-local for x86-64 and arm64 Linux (`nix develop .#release`: cargo-zigbuild, zig as the C compiler and linker; static too), into `dist/local/`, then reagent with the web UI and those embedded (without them it offers no download). A macOS reagent-local is built on a Mac; put into `dist/local/` before, or into the server's `<data>/local/` (looked at first), it's offered like the others. `deploy/push.sh` builds and copies just the reagent binary.
 
 ## Code layout
 

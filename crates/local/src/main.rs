@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use reagent_local::config::{Config, Paths, expand};
-use reagent_local::{Ended, check, running, serve};
+use reagent_local::{Ended, NotLetIn, check, install, running, serve, update};
 
 #[derive(Parser)]
 #[command(name = "reagent-local", version, about = "Serves this machine to your reagent, so its tasks can work here")]
@@ -42,6 +42,12 @@ enum Cmd {
     Status,
     /// Serve this machine (stays, and reconnects).
     Serve,
+    /// Have it served always: a systemd user unit (Linux) or a launchd agent (macOS).
+    Install,
+    /// Undo `install`.
+    Uninstall,
+    /// Take the server's build of reagent-local in place of this one.
+    Update,
     /// Owns the commands and terminals; started by `serve`.
     #[command(hide = true)]
     Supervisor {
@@ -91,10 +97,40 @@ async fn main() -> anyhow::Result<()> {
             let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
             // Commands go on: the supervisor owns them.
             tokio::select! {
-                r = serve(&p, &exe) => r,
+                r = serve(&p, &exe) => match r {
+                    Err(e) if e.is::<NotLetIn>() => {
+                        eprintln!("Error: {e}");
+                        std::process::exit(install::NOT_LET_IN);
+                    }
+                    r => r,
+                },
                 _ = tokio::signal::ctrl_c() => Ok(()),
                 _ = term.recv() => Ok(()),
             }
+        }
+        Cmd::Install => {
+            anyhow::ensure!(p.load()?.server.is_some() && p.token().is_ok(), "sign in first: reagent-local login <reagent's URL>");
+            let f = install::install(&std::fs::canonicalize(std::env::current_exe()?)?, &p.data)?;
+            println!("serving this machine from now on ({})", f.display());
+            if cfg!(target_os = "linux") {
+                println!("it runs while you're logged in; `loginctl enable-linger` keeps it running after");
+            }
+            Ok(())
+        }
+        Cmd::Uninstall => {
+            println!("{}", if install::uninstall()? { "it doesn't serve by itself any more" } else { "it wasn't installed" });
+            Ok(())
+        }
+        Cmd::Update => {
+            let server = p.load()?.server.ok_or_else(|| anyhow::anyhow!("not signed in: reagent-local login <reagent's URL>"))?;
+            if !update(&server, &p.token()?, &std::env::current_exe()?).await? {
+                println!("it's the server's already");
+            } else if install::restart()? {
+                println!("updated, and serving with the new one");
+            } else {
+                println!("updated{}", if running(&p)? { ": start `reagent-local serve` again to use it" } else { "" });
+            }
+            Ok(())
         }
         Cmd::Supervisor { stop } => {
             let socket = p.data.join("supervisor.sock");

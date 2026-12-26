@@ -1,4 +1,5 @@
 /target
+/dist
 node_modules
 /webui/dist
 /webui/.parcel-cache
