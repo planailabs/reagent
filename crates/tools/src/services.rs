@@ -724,7 +724,15 @@ fn check_now(app: &Arc<App>, v: &Service, p: &Project, job: &str) {
         let r = run_check(&app, &v, &p).await;
         app.services.checking.lock().unwrap().remove(&v.id());
         let now = chrono::Utc::now().timestamp();
-        let mut became_up = None;
+        // Its run first: whoever sees it up finds when it came up.
+        if r.is_ok()
+            && let Ok(Some(cur)) = app.store.service(&p.slug, &v.name).await
+            && (cur.state.0.job.as_deref(), cur.state.0.status.as_str()) == (Some(job.as_str()), "starting")
+            && let Some(run) = cur.state.0.run
+        {
+            let _ = app.store.service_run_up(run, now).await;
+        }
+        let mut became_up = false;
         let mut unhealthy = None;
         update(&app, &p.slug, &v.name, |s| {
             if s.job.as_deref() != Some(&job) || s.kill_at.is_some() {
@@ -736,7 +744,7 @@ fn check_now(app: &Arc<App>, v: &Service, p: &Project, job: &str) {
                     s.bad_checks = 0;
                     if s.status == "starting" {
                         set_status(s, "up", now);
-                        became_up = s.run;
+                        became_up = true;
                     }
                 }
                 Err(e) if s.status == "up" => {
@@ -750,8 +758,7 @@ fn check_now(app: &Arc<App>, v: &Service, p: &Project, job: &str) {
             }
         })
         .await;
-        if let Some(run) = became_up {
-            let _ = app.store.service_run_up(run, now).await;
+        if became_up {
             tracing::info!(service = %v.id(), "service up");
         }
         if let Some(why) = unhealthy {
@@ -785,11 +792,11 @@ async fn look(app: &Arc<App>, v: &Service, p: &Project, now: i64) {
                 "starting" if now - st.since >= v.ready_timeout => stop(app, v, job, Some(format!("not up within {}s{}", v.ready_timeout, st.last_error.as_deref().map(|e| format!(" (last check: {e})")).unwrap_or_default())), now).await,
                 "starting" if v.health.is_none() => {
                     if now - st.since >= ALIVE_IS_UP {
-                        let run = st.run;
-                        update(app, &p.slug, &v.name, |s| set_status(s, "up", now)).await;
-                        if let Some(r) = run {
+                        // Its run first: whoever sees it up finds when it came up.
+                        if let Some(r) = st.run {
                             let _ = app.store.service_run_up(r, now).await;
                         }
+                        update(app, &p.slug, &v.name, |s| set_status(s, "up", now)).await;
                     }
                 }
                 "starting" => {

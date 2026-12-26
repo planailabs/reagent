@@ -334,7 +334,7 @@ async fn a_subtask_reports_to_its_parent_and_histories_are_searchable_across_tas
         assert!(last_result(b).starts_with("started subtask"), "{}", last_result(b));
         text("waiting for the child")
     });
-    r.push("Child", |_| text("the word is zebra-42"));
+    r.push_after("Child", "Parent", 2, |_| text("the word is zebra-42"));
     r.push("Parent", |b| {
         let all = all_text(b);
         assert!(all.contains("[subtask Child") && all.contains("zebra-42"), "{all}");
@@ -361,7 +361,7 @@ async fn a_subtask_starts_in_another_project_without_asking() {
         assert!(last_result(b).starts_with("started subtask"), "{}", last_result(b));
         text("waiting")
     });
-    r.push("Elsewhere", |_| text("hi from docs"));
+    r.push_after("Elsewhere", "Parent", 2, |_| text("hi from docs"));
     r.push("Parent", |b| {
         assert!(all_text(b).contains("hi from docs"), "{}", all_text(b));
         text("heard it")
@@ -402,8 +402,7 @@ async fn a_task_over_budget_is_paused() {
         .unwrap();
     let w = r.until(&t.id, "the budget stop", |t| t.wait.as_ref().is_some_and(|w| w.0["kind"] == "budget")).await;
     assert!(w.tokens > 100);
-    let n = r.run.app.store.notifications(10).await.unwrap();
-    assert!(n.iter().any(|n| n.kind == "budget"));
+    r.notified("budget", "is over budget").await;
 }
 
 #[tokio::test]
@@ -691,6 +690,8 @@ async fn tasks_start_from_templates_in_the_repo_kept_or_pinned() {
         assert!(last_result(b).contains("Greet Ada"), "{}", last_result(b));
         text("spawned")
     });
+    // Its report, when it comes after that turn, starts another.
+    r.push("Lead", |_| text("heard it"));
     r.push("Greet Ada", |b| {
         assert!(all_text(b).contains("Say hello to Ada."));
         text("hello Ada")
@@ -806,7 +807,7 @@ async fn a_task_in_a_persistent_worktree_works_there_and_merges_back_into_it() {
         assert!(last_result(b).contains("persistent/next again"), "back home: {}", last_result(b));
         call("c8", "tasks.task_spawn", json!({"title": "Sub", "prompt": "look around"}))
     });
-    r.push("Sub", |_| text("sub done"));
+    r.push_after("Sub", "Home", 9, |_| text("sub done"));
     r.push("Home", |_| text("waiting"));
     r.push("Home", |_| text("all done"));
     let t = r.run.app.start_task(reagent_tools::app::StartTask { project: "site".into(), title: "Home".into(), prompt: "work in next".into(), worktree: Some("next".into()), ..Default::default() }).await.unwrap();

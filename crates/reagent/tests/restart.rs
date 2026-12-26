@@ -117,6 +117,7 @@ async fn a_question_asked_before_a_restart_is_answered_after_it() {
     });
     let t = r.start_task("Q", "x").await;
     r.until(&t.id, "the question", |t| t.wait.as_ref().is_some_and(|w| w.0["kind"] == "question")).await;
+    r.notified("waiting", "Q asks").await;
     let started = std::time::Instant::now();
     reagent::stop(&r.run).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "a task waiting for the person doesn't hold the stop up");

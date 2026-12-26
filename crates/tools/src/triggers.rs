@@ -489,11 +489,13 @@ fn origin(t: &Trigger) -> String {
 
 /// Changes a trigger's state (read fresh, one change at a time).
 pub async fn update(app: &App, project: &str, name: &str, f: impl FnOnce(&mut TriggerState)) -> Option<TriggerState> {
+    update_seeing(app, project, name, |_, s| f(s)).await
+}
+
+/// The same, seeing the trigger as it is at that moment.
+async fn update_seeing(app: &App, project: &str, name: &str, f: impl FnOnce(&Trigger, &mut TriggerState)) -> Option<TriggerState> {
     let _one = app.triggers.lock.lock().await;
-    let t = app.store.trigger(project, name).await.ok()??;
-    let mut s = t.state.0;
-    f(&mut s);
-    app.store.set_trigger_state(project, name, &s).await.ok()?;
+    let s = app.store.change_trigger_state(project, name, f).await.inspect_err(|e| tracing::error!(project, trigger = name, error = %e, "a trigger's state wasn't kept")).ok()??;
     app.emit_trigger(project, name).await;
     Some(s)
 }
@@ -676,11 +678,10 @@ async fn finish(app: &App, t: &Trigger, p: &Project, started: i64, out: Out) {
 async fn ended(app: &App, t: &Trigger, p: &Project, error: Option<String>, log: &str) {
     let now = chrono::Utc::now().timestamp();
     let normal = next_due(t, now);
-    // Changed while it ran: the change's reset stands (the new script is due now).
-    let changed = app.store.trigger(&p.slug, &t.name).await.ok().flatten().is_some_and(|cur| script_hash(&cur) != script_hash(t));
-    let st = update(app, &p.slug, &t.name, |s| {
+    let st = update_seeing(app, &p.slug, &t.name, |cur, s| {
         s.last_run = Some(now);
-        if changed {
+        // Changed while it ran: the change's reset stands (the new script is due now).
+        if cur.script != t.script {
             return;
         }
         match &error {

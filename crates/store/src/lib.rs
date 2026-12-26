@@ -1092,6 +1092,12 @@ impl Store {
         Ok(())
     }
 
+    /// A task that waited goes on; one cancelled meanwhile stays cancelled.
+    pub async fn stop_waiting(&self, id: &str) -> R<()> {
+        sqlx::query("update tasks set state = 'running', wait = null, updated = unixepoch() where id = $1 and state <> 'cancelled'").bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     pub async fn set_title(&self, id: &str, title: &str) -> R<()> {
         sqlx::query("update tasks set title = $2, updated = unixepoch() where id = $1").bind(id).bind(title).execute(&self.pool).await?;
         Ok(())
@@ -1350,6 +1356,17 @@ impl Store {
     pub async fn set_trigger_state(&self, project: &str, name: &str, state: &TriggerState) -> R<()> {
         sqlx::query("update triggers set state = $3 where project = $1 and name = $2").bind(project).bind(name).bind(Json(state)).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// Changes a trigger's state, seeing the trigger as it is: nothing else (an edit) comes in between.
+    pub async fn change_trigger_state(&self, project: &str, name: &str, f: impl FnOnce(&Trigger, &mut TriggerState)) -> R<Option<TriggerState>> {
+        let mut tx = self.pool.begin_with(IMMEDIATE).await?;
+        let Some(t) = sqlx::query_as::<_, Trigger>("select * from triggers where project = $1 and name = $2").bind(project).bind(name).fetch_optional(&mut *tx).await? else { return Ok(None) };
+        let mut s = t.state.0.clone();
+        f(&t, &mut s);
+        sqlx::query("update triggers set state = $3 where project = $1 and name = $2").bind(project).bind(name).bind(Json(&s)).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(s))
     }
 
     pub async fn set_trigger_enabled(&self, project: &str, name: &str, enabled: bool) -> R<bool> {

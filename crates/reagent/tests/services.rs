@@ -112,8 +112,7 @@ async fn a_service_that_keeps_failing_is_repaired_by_a_task() {
     let runs = r.run.app.store.service_runs("site", "crash").await.unwrap();
     assert_eq!((runs[0].exit, runs[0].error.as_deref()), (Some(3), Some("exited with 3")));
     assert!(runs[0].output.contains("boom"));
-    let notes = r.run.app.store.notifications(10).await.unwrap();
-    assert!(notes.iter().any(|n| n.kind == "service" && n.title.contains("keeps failing")));
+    r.notified("service", "keeps failing").await;
 }
 
 #[tokio::test]

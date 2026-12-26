@@ -338,9 +338,9 @@ mod tests {
         std::fs::write(src.join("skills/greet/SKILL.md"), "---\nname: greet\ndescription: say hi\n---\nHi.").unwrap();
         std::fs::write(src.join(".agents/rules/tone.md"), "Be brief.").unwrap();
         sh(&src, &["init", "-q", "-b", "main"]);
-        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "one", "--allow-empty"]);
+        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qam", "one", "--allow-empty"]);
         sh(&src, &["add", "-A"]);
-        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two"]);
+        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "two"]);
         let url = format!("file://{}", src.display());
         let p = add(&data, &url, Some("tools"), None).unwrap();
         assert_eq!((p.id.as_str(), p.subject.as_str(), p.skills.clone(), p.rules.clone(), p.reference.clone()), ("tools", "two", vec!["greet".to_string()], vec!["tone".to_string()], None));
@@ -351,7 +351,7 @@ mod tests {
         std::fs::create_dir_all(src.join("skill/second")).unwrap();
         std::fs::write(src.join("skill/second/SKILL.md"), "---\nname: second\ndescription: d\n---\nx").unwrap();
         sh(&src, &["add", "-A"]);
-        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "three"]);
+        sh(&src, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "three"]);
         std::fs::write(dir(&data).join("tools/skills/greet/SKILL.md"), "edited").unwrap();
         let (before, after) = update(&data, "tools").unwrap();
         assert_eq!((before, after.subject.as_str()), (p.commit, "three"));
@@ -376,7 +376,7 @@ mod tests {
     fn commit(src: &Path) {
         sh(src, &["init", "-q", "-b", "main"]);
         sh(src, &["add", "-A"]);
-        sh(src, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one"]);
+        sh(src, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "one"]);
     }
 
     fn skill(dir: &Path, name: &str) {

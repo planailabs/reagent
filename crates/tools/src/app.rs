@@ -1073,16 +1073,29 @@ impl App {
         Ok(n)
     }
 
+    /// Does `op`, which sets the task going: it's stored as running first, since it may
+    /// be done before `op` returns (and `done` must stand); put back if `op` fails.
+    async fn set_going(&self, t: &Task, op: Op) -> Result<(), String> {
+        self.store.set_state(&t.id, "running", None).await.map_err(|e| e.to_string())?;
+        if let Err(e) = self.hub()?.op(&root(), op).await {
+            self.store.set_state(&t.id, &t.state, t.wait.as_ref().map(|w| &w.0)).await.map_err(|e| e.to_string())?;
+            return Err(e.to_string());
+        }
+        Ok(())
+    }
+
     /// Hands a message to the task's agent (it waits until the agent takes it).
     async fn send_now(&self, id: &str, text: &str) -> Result<(), String> {
         let t = self.task(id).await?;
         let agent = self.live_agent(&t).await?;
-        self.hub()?.op(&root(), Op::Send { to: Addr::Agent(agent), content: text.into() }).await?;
+        let send = Op::Send { to: Addr::Agent(agent), content: text.into() };
         if matches!(t.state.as_str(), "done" | "failed") {
-            self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
+            self.set_going(&t, send).await?;
             if t.state == "failed" {
                 let _ = self.hub()?.op(&root(), Op::Resume { id: agent, tree: false }).await;
             }
+        } else {
+            self.hub()?.op(&root(), send).await?;
         }
         self.task_changed(id).await;
         Ok(())
@@ -1098,8 +1111,8 @@ impl App {
 
     pub async fn resume(&self, id: &str) -> Result<(), String> {
         let t = self.task(id).await?;
-        self.hub()?.op(&root(), Op::Resume { id: self.live_agent(&t).await?, tree: true }).await?;
-        self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
+        let agent = self.live_agent(&t).await?;
+        self.set_going(&t, Op::Resume { id: agent, tree: true }).await?;
         self.notified.lock().unwrap().retain(|(t, _)| t != id);
         self.task_changed(id).await;
         // What was queued while it was paused goes now.
@@ -1280,9 +1293,8 @@ impl App {
                     .map_err(|e| e.to_string())?;
             }
         }
-        self.hub()?.op(&root(), Op::Approve { id: agent, call_id: call_id.into(), approved, reason: reason.filter(|r| !r.trim().is_empty()) }).await?;
+        self.set_going(&t, Op::Approve { id: agent, call_id: call_id.into(), approved, reason: reason.filter(|r| !r.trim().is_empty()) }).await?;
         self.notified.lock().unwrap().remove(&(id.to_string(), format!("approval:{call_id}")));
-        self.store.set_state(id, "running", None).await.map_err(|e| e.to_string())?;
         self.task_changed(id).await;
         Ok(())
     }
@@ -1358,7 +1370,7 @@ impl App {
     }
 
     async fn done_waiting(&self, id: &str) {
-        let _ = self.store.set_state(id, "running", None).await;
+        let _ = self.store.stop_waiting(id).await;
         self.task_changed(id).await;
     }
 
@@ -1547,7 +1559,10 @@ impl App {
             return;
         }
         self.record_usage(t).await;
-        persist("keeping a report", || self.store.set_report(&t.id, content)).await;
+        // A cancelled agent only says "[cancelled]": why it was (or its last report) stays.
+        if kind != "cancelled" {
+            persist("keeping a report", || self.store.set_report(&t.id, content)).await;
+        }
         // Work left in its worktree: it's asked to commit and merge before it's done.
         if kind == "done"
             && let Some(nudge) = self.worktree_nudge(t)
@@ -1617,11 +1632,13 @@ impl App {
             return;
         }
         let (Ok(hub), Ok(agent)) = (self.hub(), Self::agent_of(&t)) else { return };
-        let _ = hub.op(&root(), Op::Pause { id: agent, mode: PauseMode::Quick, tree: true }).await;
+        // Stored before the pause (sync would take it for the person's) and before its parent
+        // hears it (a raise resumes only what waits for its budget).
         let wait = json!({"kind": "budget", "tokens": t.tokens, "cost": t.cost, "minutes": minutes, "budget": b});
-        self.over_budget(&t, t.tokens as u64, t.cost, minutes).await;
         let _ = self.store.set_state(&t.id, "waiting", Some(&wait)).await;
+        let _ = hub.op(&root(), Op::Pause { id: agent, mode: PauseMode::Quick, tree: true }).await;
         self.task_changed(&t.id).await;
+        self.over_budget(&t, t.tokens as u64, t.cost, minutes).await;
     }
 
     /// Says (once) that a task paused over its budget: to the person, and to its parent,
@@ -1783,15 +1800,19 @@ impl App {
             // All the task's agents together.
             let (all_tokens, all_cost) = (t.base_tokens as u64 + input + output, t.base_cost + cost);
             let over = b.tokens.is_some_and(|l| all_tokens > l) || b.cost.is_some_and(|l| all_cost > l) || b.minutes.is_some_and(|l| minutes as u64 > l);
-            if over && a["paused"] != true && state != "done" {
+            let pause = over && a["paused"] != true && state != "done";
+            if pause {
                 let _ = hub.op(&root(), Op::Pause { id: Self::agent_of(&t)?, mode: PauseMode::Quick, tree: true }).await;
                 state = "waiting".into();
                 wait = Some(json!({"kind": "budget", "tokens": all_tokens, "cost": all_cost, "minutes": minutes, "budget": b}));
-                self.over_budget(&t, all_tokens, all_cost, minutes).await;
             }
             if state != t.state || wait != t.wait.as_ref().map(|w| w.0.clone()) {
                 let _ = self.store.set_state(&t.id, &state, wait.as_ref()).await;
                 self.task_changed(&t.id).await;
+            }
+            // Said once it is stored: its parent may raise the budget at once.
+            if pause {
+                self.over_budget(&t, all_tokens, all_cost, minutes).await;
             }
             if let Some((title, body, buttons)) = approval_note {
                 self.notify_actions("waiting", Some(&t), &title, &body, buttons).await;

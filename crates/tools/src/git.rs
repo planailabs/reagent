@@ -236,6 +236,8 @@ mod tests {
         git(r, &["init", "-q", "-b", "main"]).unwrap();
         git(r, &["config", "user.email", "t@t"]).unwrap();
         git(r, &["config", "user.name", "t"]).unwrap();
+        // Not the developer's: signing needs their key, and gpg fails when many ask at once.
+        git(r, &["config", "commit.gpgsign", "false"]).unwrap();
         std::fs::write(r.join("a.txt"), "one\n").unwrap();
         git(r, &["add", "."]).unwrap();
         git(r, &["commit", "-q", "-m", "init"]).unwrap();

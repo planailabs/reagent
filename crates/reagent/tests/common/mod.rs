@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 
 pub type Reply = Box<dyn Fn(&Value) -> Vec<String> + Send + Sync>;
 
+/// Held until this task (its title) made this many requests.
+type After = Option<(String, usize)>;
+
 #[derive(Default)]
 pub struct Brain {
-    queues: HashMap<String, VecDeque<Reply>>,
+    queues: HashMap<String, VecDeque<(After, Reply)>>,
     pub requests: Vec<Value>,
 }
 
@@ -37,9 +40,15 @@ async fn handle(State(brain): State<Arc<Mutex<Brain>>>, Json(body): Json<Value>)
         b.requests.push(body.clone());
         b.queues.get_mut(&title).and_then(VecDeque::pop_front)
     };
-    let Some(reply) = reply else {
+    let Some((after, reply)) = reply else {
         return Response::builder().status(500).body(Body::from(format!("no scripted reply for task {title:?}"))).unwrap();
     };
+    if let Some((other, n)) = after {
+        // A subtask's report then comes after its parent's turn has begun: always a message of its own.
+        while brain.lock().unwrap().requests.iter().filter(|b| title_of(b) == other).count() < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
     let chunks = reply(&body);
     // Not streamed: one answer with the chunks' text.
     if body["stream"] == false {
@@ -131,7 +140,12 @@ pub async fn start_in(data: tempfile::TempDir, extra: &str) -> R {
 
 impl R {
     pub fn push(&self, title: &str, r: impl Fn(&Value) -> Vec<String> + Send + Sync + 'static) {
-        self.brain.lock().unwrap().queues.entry(title.into()).or_default().push_back(Box::new(r));
+        self.brain.lock().unwrap().queues.entry(title.into()).or_default().push_back((None, Box::new(r)));
+    }
+
+    /// A reply held until the task `other` made `n` requests.
+    pub fn push_after(&self, title: &str, other: &str, n: usize, r: impl Fn(&Value) -> Vec<String> + Send + Sync + 'static) {
+        self.brain.lock().unwrap().queues.entry(title.into()).or_default().push_back((Some((other.into(), n)), Box::new(r)));
     }
 
     pub fn requests(&self, title: &str) -> Vec<Value> {
@@ -164,6 +178,17 @@ impl R {
         }
         let t = self.task(id).await;
         panic!("timed out waiting for {what}: {t:?}\nrequests: {:#?}", self.requests(&t.title).iter().map(|r| r["messages"].as_array().unwrap().last().cloned()).collect::<Vec<_>>());
+    }
+
+    /// Waits for a notification (it goes out just after the state it tells of is stored).
+    pub async fn notified(&self, kind: &str, title: &str) {
+        for _ in 0..200 {
+            if self.run.app.store.notifications(50).await.unwrap().iter().any(|n| n.kind == kind && n.title.contains(title)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("no {kind} notification with {title:?}: {:?}", self.run.app.store.notifications(50).await.unwrap());
     }
 
     pub async fn done(&self, id: &str) -> reagent_store::Task {

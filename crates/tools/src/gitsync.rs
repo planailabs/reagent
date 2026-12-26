@@ -415,6 +415,13 @@ async fn tick_one(app: &App, p: &Project, sy: Sync, now: i64) {
         },
     }
     save(app, s, &st).await;
+    // Its task may have ended before this was saved (over what `task_ended` asked for): the next round is due.
+    if let Some(f) = &st.fixer
+        && app.task(f).await.is_ok_and(|t| !t.is_active())
+        && let Err(e) = run_now(&app.store, &p.slug, &s.place).await
+    {
+        tracing::warn!(project = %p.slug, place = %s.place, error = %e, "a sync's task ended");
+    }
 }
 
 pub async fn tick(app: &Arc<App>, now: i64) {
@@ -484,7 +491,7 @@ mod tests {
     fn commit(dir: &Path, file: &str, text: &str) {
         std::fs::write(dir.join(file), text).unwrap();
         sh(dir, &["add", "."]);
-        sh(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", file]);
+        sh(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", file]);
     }
 
     /// A bare remote, and two clones of it (`a`, `b`) on main.
@@ -500,6 +507,7 @@ mod tests {
         for c in [&a, &b] {
             sh(c, &["config", "user.name", "t"]);
             sh(c, &["config", "user.email", "t@t"]);
+            sh(c, &["config", "commit.gpgsign", "false"]);
         }
         (d, a, b)
     }

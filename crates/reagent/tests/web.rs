@@ -124,7 +124,7 @@ async fn a_task_is_driven_from_the_api() {
     let tr = get(&c, format!("{base}/api/tasks/{id}/transcript?full=true")).await;
     assert!(tr["messages"].as_array().unwrap().iter().any(|m| m["content"] == "first done"));
     post(&c, format!("{base}/api/tasks/{id}/message"), json!({"text": "and now?"})).await;
-    r.until(&id, "second report", |t| t.report.as_deref() == Some("second done")).await;
+    r.until(&id, "second report", |t| t.report.as_deref() == Some("second done") && t.state == "done").await;
     let found = get(&c, format!("{base}/api/search?q=from-the-job")).await;
     assert_eq!(found["tasks"][0]["task"]["id"], id.as_str(), "{found}");
     let t = get(&c, format!("{base}/api/tasks/{id}")).await;
