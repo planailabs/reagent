@@ -1,9 +1,11 @@
 //! reagent-local: serves this machine to a reagent elsewhere. It connects
 //! out to it, so nothing here listens.
 
+pub mod api;
 pub mod config;
 pub mod install;
 mod serve;
+pub mod tui;
 mod update;
 
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-pub use serve::{NotLetIn, running, serve};
+pub use serve::{NotLetIn, pid, running, serve, start_apart};
 pub use update::update;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -53,11 +55,13 @@ async fn open(server: &str, token: &str, path: &str) -> Result<Ws, Ended> {
     }
 }
 
-/// Whether the server takes this token.
-pub async fn check(server: &str, token: &str) -> Result<(), Ended> {
-    let mut ws = open(server, token, "/api/machine/connect").await?;
-    let _ = ws.close(None).await;
-    Ok(())
+/// Whether the server takes this token: this machine's name there.
+pub async fn check(server: &str, token: &str) -> Result<String, Ended> {
+    let mut ws = open(server, token, "/api/machine/name").await?;
+    match ws.next().await {
+        Some(Ok(Message::Text(name))) => Ok(name.to_string()),
+        _ => Err(Ended::Lost("it didn't say this machine's name".into())),
+    }
 }
 
 /// Serves this machine over one connection, until it ends.

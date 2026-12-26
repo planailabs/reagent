@@ -67,6 +67,8 @@ pub fn routes(eps: &Endpoints) -> Router<S> {
         .route("/api/action", post(action))
         .route("/api/tokens", get(tokens).post(add_token))
         .route("/api/tokens/{name}", delete(revoke_token))
+        .route("/api/devices", get(devices))
+        .route("/api/devices/{name}", delete(revoke_device))
         .route("/api/machines", get(machines).post(add_machine))
         .route("/api/machines/{name}", delete(revoke_machine))
         .route("/api/machines/{name}/folders", get(machine_folders))
@@ -234,31 +236,38 @@ async fn session(State(s): State<S>, headers: HeaderMap) -> R {
     Ok(Json(json!({"logged_in": ok, "password_set": set})))
 }
 
+impl crate::St {
+    /// The person's password, five tries a minute per address.
+    pub(crate) async fn check_password(&self, ip: std::net::IpAddr, password: &str) -> Result<(), E> {
+        {
+            let mut a = self.attempts.lock().unwrap();
+            let e = a.entry(ip).or_insert((0, std::time::Instant::now()));
+            if e.1.elapsed() > Duration::from_secs(60) {
+                *e = (0, std::time::Instant::now());
+            }
+            if e.0 >= 5 {
+                return Err(E(StatusCode::TOO_MANY_REQUESTS, "too many tries: wait a minute".into()));
+            }
+        }
+        let Some(hash) = db(self.w.app.store.setting("password").await)? else {
+            return Err(E(StatusCode::CONFLICT, "no password set yet: run `reagent passwd`".into()));
+        };
+        if !auth::verify(password, &hash) {
+            self.attempts.lock().unwrap().entry(ip).or_insert((0, std::time::Instant::now())).0 += 1;
+            return Err(E(StatusCode::UNAUTHORIZED, "wrong password".into()));
+        }
+        self.attempts.lock().unwrap().remove(&ip);
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct Login {
     password: String,
 }
 
 async fn login(State(s): State<S>, ci: ConnectInfo<SocketAddr>, headers: HeaderMap, Json(l): Json<Login>) -> Result<Response, E> {
-    let ip = client_ip(&ci, &headers);
-    {
-        let mut a = s.attempts.lock().unwrap();
-        let e = a.entry(ip).or_insert((0, std::time::Instant::now()));
-        if e.1.elapsed() > Duration::from_secs(60) {
-            *e = (0, std::time::Instant::now());
-        }
-        if e.0 >= 5 {
-            return Err(E(StatusCode::TOO_MANY_REQUESTS, "too many tries: wait a minute".into()));
-        }
-    }
-    let Some(hash) = db(s.w.app.store.setting("password").await)? else {
-        return Err(E(StatusCode::CONFLICT, "no password set yet: run `reagent passwd`".into()));
-    };
-    if !auth::verify(&l.password, &hash) {
-        s.attempts.lock().unwrap().entry(ip).or_insert((0, std::time::Instant::now())).0 += 1;
-        return Err(E(StatusCode::UNAUTHORIZED, "wrong password".into()));
-    }
-    s.attempts.lock().unwrap().remove(&ip);
+    s.check_password(client_ip(&ci, &headers), &l.password).await?;
     let token = auth::new_token();
     let days = 30;
     db(s.w.app.store.add_session(&auth::token_hash(&token), chrono::Utc::now().timestamp() + days * 86_400).await)?;
@@ -1647,6 +1656,17 @@ async fn add_token(State(s): State<S>, Json(n): Json<Name>) -> R {
 
 async fn revoke_token(State(s): State<S>, Path(name): Path<String>) -> R {
     Ok(Json(json!({"revoked": db(s.w.app.store.revoke_api_token(&name).await)?})))
+}
+
+// --- devices: where the person is signed in outside a browser ----------------
+
+async fn devices(State(s): State<S>) -> R {
+    let v = db(s.w.app.store.devices().await)?;
+    Ok(Json(json!(v.iter().map(|(n, c, u)| json!({"name": n, "created": c, "last_used": u})).collect::<Vec<_>>())))
+}
+
+async fn revoke_device(State(s): State<S>, Path(name): Path<String>) -> R {
+    Ok(Json(json!({"revoked": db(s.w.app.store.revoke_device(&name).await)?})))
 }
 
 // --- machines (the person's only) --------------------------------------------

@@ -465,7 +465,7 @@ async fn moving_paths_to_checkouts_keeps_everything() {
 
     let s = Store::open(&path).await.unwrap();
     let now = tables(&s.pool).await;
-    assert_eq!(now.iter().filter(|t| !had.contains(t)).collect::<Vec<_>>(), ["checkouts"]);
+    assert_eq!(now.iter().filter(|t| !had.contains(t)).collect::<Vec<_>>(), ["checkouts", "devices"]);
     assert_eq!(contents(&s.pool, &cols).await, before);
     assert_eq!(s.projects().await.unwrap().iter().map(|p| (p.slug.as_str(), p.path.as_str(), p.machine.as_str())).collect::<Vec<_>>(), [("docs", "/srv/docs", "server"), ("site", "/srv/site", "server")]);
     // References hold as before: on every connection, and from the new table too.

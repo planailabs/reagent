@@ -50,3 +50,7 @@ fetch.
 
 The project's settings list its checkouts, and whether secrets go there. What
 only runs on the server: triggers, services, git sync, a memory kept in the repo.
+
+`reagent-local` alone, in a project's folder there, is a terminal interface:
+the project's tasks, their conversations, answering what they wait for. A task
+started from it is told to work in the checkout as it is.

@@ -108,6 +108,25 @@ impl Paths {
         self.config.join("token")
     }
 
+    /// The person's own token, for the terminal interface.
+    pub fn device_file(&self) -> PathBuf {
+        self.config.join("device")
+    }
+
+    pub fn device(&self) -> Option<String> {
+        std::fs::read_to_string(self.device_file()).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    }
+
+    pub fn keep_device(&self, token: &str) -> anyhow::Result<()> {
+        write(&self.device_file(), token)
+    }
+
+    /// The registered folder `dir` is in, and its project.
+    pub fn project_of(&self, c: &Config, dir: &Path) -> Option<(PathBuf, String)> {
+        let dir = std::fs::canonicalize(dir).ok()?;
+        self.folders(c).into_iter().filter(|f| dir.starts_with(&f.path)).max_by_key(|f| f.path.components().count()).and_then(|f| Some((f.path, f.project?)))
+    }
+
     pub fn token(&self) -> anyhow::Result<String> {
         std::fs::read_to_string(self.token_file()).map(|t| t.trim().to_string()).map_err(|_| anyhow::anyhow!("not signed in: reagent-local login <reagent's URL>"))
     }
@@ -135,8 +154,11 @@ impl Paths {
         let mut paths = c.deny.paths.clone();
         // Never these, whatever is registered.
         let own = |p: PathBuf| globset::escape(&std::fs::canonicalize(&p).unwrap_or(p).display().to_string());
-        paths.extend([own(self.file()), own(self.token_file())]);
-        Limits::new(&folders, &paths, &c.deny.commands, home().as_deref())
+        paths.extend([own(self.file()), own(self.token_file()), own(self.device_file())]);
+        // The device's token acts as the person: a command that names its folder isn't run (one that means to find it can).
+        let mut commands = c.deny.commands.clone();
+        commands.push(format!("*{}*", globset::escape(&self.config.display().to_string())));
+        Limits::new(&folders, &paths, &commands, home().as_deref())
     }
 
     pub fn worktrees(&self) -> PathBuf {
@@ -255,6 +277,13 @@ mod tests {
         p.add(&root, None).unwrap();
         let l = p.limits(&p.load().unwrap()).unwrap();
         assert!(l.place(&root.join("else")).is_ok() && l.place(&p.token_file()).is_err() && l.place(&p.file()).is_err());
+        p.keep_device("rgd_1").unwrap();
+        assert!(p.limits(&p.load().unwrap()).unwrap().place(&p.device_file()).is_err());
+        assert!(l.command(&format!("cat {}", p.device_file().display())).is_err() && l.command("cat x").is_ok());
+        std::fs::create_dir_all(root.join("in/sub")).unwrap();
+        p.add(&root.join("in"), Some("inner")).unwrap();
+        assert_eq!(p.project_of(&p.load().unwrap(), &root.join("in/sub")), Some((root.join("in"), "inner".into())));
+        assert_eq!(p.project_of(&p.load().unwrap(), &root), None, "registered, for no project");
         assert!(p.add(Path::new("/"), None).is_err());
         assert!(p.parse("servr = \"x\"").is_err(), "a typo is an error");
     }

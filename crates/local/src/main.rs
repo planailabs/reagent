@@ -5,13 +5,13 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use reagent_local::config::{Config, Paths, expand};
-use reagent_local::{Ended, NotLetIn, check, install, running, serve, update};
+use reagent_local::{Ended, NotLetIn, check, install, pid, running, serve, update};
 
 #[derive(Parser)]
-#[command(name = "reagent-local", version, about = "Serves this machine to your reagent, so its tasks can work here")]
+#[command(name = "reagent-local", version, about = "Serves this machine to your reagent, so its tasks can work here. Alone, in a project's folder: its tasks, in the terminal")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -42,6 +42,8 @@ enum Cmd {
     Status,
     /// Serve this machine (stays, and reconnects).
     Serve,
+    /// Stop serving (what tasks run here goes on; they wait).
+    Stop,
     /// Have it served always: a systemd user unit (Linux) or a launchd agent (macOS).
     Install,
     /// Undo `install`.
@@ -58,11 +60,12 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).with_writer(std::io::stderr).init();
     let cli = Cli::parse();
     let p = Paths::find()?;
+    let Some(cmd) = cli.cmd else { return reagent_local::tui::run(&p, &std::env::current_exe()?, &std::env::current_dir()?).await };
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into())).with_writer(std::io::stderr).init();
     let here = |f: Option<PathBuf>| f.map_or_else(std::env::current_dir, Ok);
-    match cli.cmd {
+    match cmd {
         Cmd::Login { url, token_stdin, insecure } => login(&p, url.trim_end_matches('/'), token_stdin, insecure).await,
         Cmd::Add { folder, project } => {
             let (f, new) = p.add(&here(folder)?, project.as_deref())?;
@@ -107,6 +110,15 @@ async fn main() -> anyhow::Result<()> {
                 _ = tokio::signal::ctrl_c() => Ok(()),
                 _ = term.recv() => Ok(()),
             }
+        }
+        Cmd::Stop => {
+            let Some(pid) = pid(&p)? else {
+                println!("it isn't serving");
+                return Ok(());
+            };
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGTERM)?;
+            println!("stopped serving (installed, the system starts it again: reagent-local uninstall)");
+            Ok(())
         }
         Cmd::Install => {
             anyhow::ensure!(p.load()?.server.is_some() && p.token().is_ok(), "sign in first: reagent-local login <reagent's URL>");
@@ -161,7 +173,7 @@ async fn login(p: &Paths, url: &str, token_stdin: bool, insecure: bool) -> anyho
     let token = token.trim();
     anyhow::ensure!(token.starts_with("rgm_"), "a machine's token starts with rgm_ (reagent's settings, machines)");
     match check(url, token).await {
-        Ok(()) => {}
+        Ok(_) => {}
         Err(Ended::Refused(e)) => anyhow::bail!("{e}"),
         Err(Ended::Lost(e)) => anyhow::bail!("{url} can't be reached: {e}"),
     }

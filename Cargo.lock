@@ -4922,6 +4922,7 @@ dependencies = [
  "globset",
  "hcl-rs",
  "nix 0.30.1",
+ "ratatui",
  "reagent-machine",
  "reagent-supervisor",
  "rpassword",
@@ -4930,6 +4931,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "textwrap",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -5058,6 +5060,7 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower",
  "tracing",
  "uuid",
 ]

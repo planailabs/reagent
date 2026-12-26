@@ -34,6 +34,31 @@ pub fn running(p: &Paths) -> anyhow::Result<bool> {
     Ok(matches!(lock(p)?.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
+/// The process that serves, if one does.
+pub fn pid(p: &Paths) -> anyhow::Result<Option<i32>> {
+    if !running(p)? {
+        return Ok(None);
+    }
+    Ok(std::fs::read_to_string(p.data.join("serve.lock")).ok().and_then(|t| t.trim().parse().ok()))
+}
+
+/// Starts `exe serve` apart from this process, unless one serves already; what it says goes to a log.
+pub async fn start_apart(p: &Paths, exe: &Path) -> anyhow::Result<bool> {
+    use std::os::unix::process::CommandExt;
+    if running(p)? {
+        return Ok(false);
+    }
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(p.data.join("serve.log"))?;
+    std::process::Command::new(exe).arg("serve").env("REAGENT_LOCAL_CONFIG", &p.config).env("REAGENT_LOCAL_DATA", &p.data).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log).process_group(0).spawn()?;
+    for _ in 0..100 {
+        if running(p)? {
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    anyhow::bail!("it didn't start serving (see {})", p.data.join("serve.log").display())
+}
+
 /// The PATH the user's login shell has: started by the system, this process has a bare one.
 async fn login_path() -> Option<String> {
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
@@ -65,6 +90,9 @@ fn apply(p: &Paths, host: &Host, c: &Config) -> anyhow::Result<()> {
 pub async fn serve(p: &Paths, exe: &Path) -> anyhow::Result<()> {
     let one = lock(p)?;
     one.try_lock().map_err(|_| anyhow::anyhow!("another reagent-local serves already (reagent-local status)"))?;
+    // Who to stop.
+    one.set_len(0)?;
+    std::io::Write::write_all(&mut &one, std::process::id().to_string().as_bytes())?;
     let c = p.load()?;
     let server = c.server.clone().ok_or_else(|| anyhow::anyhow!("not signed in: reagent-local login <reagent's URL>"))?;
     let token = p.token()?;

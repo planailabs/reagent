@@ -8,6 +8,7 @@ import Plugins from "./Plugins.vue";
 import Templates from "./Templates.vue";
 import Sweeper from "./Sweeper.vue";
 import Machines from "./Machines.vue";
+import Devices from "./Devices.vue";
 
 const config = ref(null);
 const push = ref("");
@@ -192,6 +193,7 @@ onMounted(() => {
     </div>
     <h2>machines <span class="dim">(other computers of yours that tasks can work on, through reagent-local)</span></h2>
     <Machines />
+    <Devices />
     <h2>global memory</h2>
     <Memory scope="global" />
   </section>

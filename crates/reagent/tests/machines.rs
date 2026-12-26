@@ -426,3 +426,48 @@ async fn reagent_local_takes_the_server_s_build_if_it_runs() {
     assert_eq!(reqwest::get(format!("{}/api/local", r.run.web_url)).await.unwrap().status(), 401);
     assert_eq!(reagent_web::machine::build(r.data.path(), "../reagent.hcl"), None);
 }
+
+#[tokio::test]
+async fn a_terminal_signs_in_once_and_acts_as_the_person() {
+    use reagent_local::api::{Api, sign_in};
+    let r = start().await;
+    let base = r.run.web_url.clone();
+    r.run.app.store.set_setting("password", &reagent_web::auth::hash("right-password").unwrap()).await.unwrap();
+    assert!(sign_in(&base, "wrong", "t").await.unwrap_err().contains("wrong password"));
+    let token = sign_in(&base, "right-password", "lap (terminal)").await.unwrap();
+    assert!(token.starts_with("rgd_"));
+    assert!(matches!(Api::connect(&base, "rgd_no").await, Err(Ended::Refused(_))));
+    let (api, mut events) = Api::connect(&base, &token).await.unwrap();
+    assert_eq!(api.get("/api/projects/site").await.unwrap()["name"], "Site");
+    assert!(api.get("/api/projects/nope").await.unwrap_err().contains("no project"));
+    assert!(api.get("/api/nope").await.is_err() && api.get("/api/events").await.is_err() && api.get("/index.html").await.is_err() && api.get("/api/machine/connect").await.is_err());
+    // A task it starts is the person's, and what happens comes by itself.
+    r.push("Hi", |_| text("hello there"));
+    let t = api.post("/api/tasks", json!({"project": "site", "title": "Hi", "prompt": "x"})).await.unwrap();
+    assert_eq!(t["origin"], "ui");
+    let done = async {
+        while let Some(e) = events.recv().await {
+            if e["kind"] == "task" && e["task"]["id"] == t["id"] && e["task"]["state"] == "done" {
+                return;
+            }
+        }
+        panic!("the connection ended");
+    };
+    tokio::time::timeout(Duration::from_secs(20), done).await.unwrap();
+    // Its token isn't a way into the web API from outside, nor a machine's.
+    let bare = reqwest::Client::new();
+    assert_eq!(bare.get(format!("{base}/api/projects")).bearer_auth(&token).send().await.unwrap().status(), 401);
+    assert!(reagent_local::check(&base, &token).await.is_err());
+    // Signed in again, the earlier token ends; revoked, so does this one.
+    let again = sign_in(&base, "right-password", "lap (terminal)").await.unwrap();
+    assert!(matches!(Api::connect(&base, &token).await, Err(Ended::Refused(_))));
+    let list = api.get("/api/devices").await.unwrap();
+    assert_eq!((list.as_array().unwrap().len(), list[0]["name"].as_str()), (1, Some("lap (terminal)")));
+    api.ask("DELETE", "/api/devices/lap%20(terminal)", Value::Null).await.unwrap();
+    assert!(matches!(Api::connect(&base, &again).await, Err(Ended::Refused(_))));
+    // Guessing is slowed down, together with the web login's.
+    for _ in 0..5 {
+        let _ = sign_in(&base, "guess", "t").await;
+    }
+    assert!(sign_in(&base, "right-password", "t").await.unwrap_err().contains("too many tries"));
+}

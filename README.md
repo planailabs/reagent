@@ -13,4 +13,13 @@ reagent up                     # http://127.0.0.1:8800
 reagent token add my-agent     # a token for reagent's MCP API at /mcp
 ```
 
+Tasks can work on your other machines too (`reagent-local`: download it in the settings, or from `deploy/build.sh`):
+
+```sh
+reagent machine add laptop               # on the server: its token, shown once
+reagent-local login https://reagent.example   # on the laptop
+cd ~/code/site && reagent-local          # its tasks, in the terminal
+reagent-local install                    # connected always
+```
+
 Tests: `cargo test` (Rust), `cd webui && npm test && npm run e2e` (browser).

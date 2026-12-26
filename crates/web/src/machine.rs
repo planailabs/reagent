@@ -20,10 +20,10 @@ use crate::{S, auth};
 
 /// Its paths start with this (outside the login).
 pub const PREFIX: &str = "/api/machine/";
-const PING: Duration = Duration::from_secs(20);
+pub(crate) const PING: Duration = Duration::from_secs(20);
 /// Without a word for this long, it's away.
 const SILENT: Duration = Duration::from_secs(60);
-const BUFFER: usize = 256 * 1024;
+pub(crate) const BUFFER: usize = 256 * 1024;
 
 /// reagent-local for the person's machines, as built with this reagent (`deploy/build.sh`).
 #[derive(rust_embed::Embed)]
@@ -53,7 +53,7 @@ pub fn build(data: &std::path::Path, target: &str) -> Option<Vec<u8>> {
 }
 
 pub fn routes() -> Router<S> {
-    Router::new().route("/api/machine/update/{target}", get(update)).route("/api/machine/connect", get(connect)).route("/api/machine/stream/{id}", get(stream))
+    Router::new().route("/api/machine/update/{target}", get(update)).route("/api/machine/name", get(name)).route("/api/machine/connect", get(connect)).route("/api/machine/stream/{id}", get(stream))
 }
 
 /// The hash of the token a request carries, and whose it is.
@@ -64,6 +64,17 @@ async fn machine(s: &S, headers: &HeaderMap) -> Result<(String, String), Respons
         Ok(Some(name)) => Ok((hash, name)),
         Ok(None) => Err((StatusCode::UNAUTHORIZED, "a machine's token is needed (reagent machine add <name>)").into_response()),
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
+    }
+}
+
+/// Whose token this is: the machine's name.
+async fn name(State(s): State<S>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+    match machine(&s, &headers).await {
+        Err(r) => r,
+        Ok((_, name)) => ws.on_upgrade(move |mut ws| async move {
+            let _ = ws.send(Message::Text(name.into())).await;
+            let _ = ws.send(Message::Close(None)).await;
+        }),
     }
 }
 
@@ -148,7 +159,7 @@ async fn update(State(s): State<S>, headers: HeaderMap, Path(target): Path<Strin
 }
 
 /// Carries `io`'s bytes over the WebSocket, both ways, until either ends, it's silent too long, or `stop`.
-async fn pump(ws: WebSocket, io: DuplexStream, stop: CancellationToken) {
+pub(crate) async fn pump(ws: WebSocket, io: DuplexStream, stop: CancellationToken) {
     let (mut tx, mut rx) = ws.split();
     let (mut r, mut w) = tokio::io::split(io);
     let out = async {

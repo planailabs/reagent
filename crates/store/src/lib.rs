@@ -1811,6 +1811,28 @@ impl Store {
         Ok(sqlx::query("delete from api_tokens where name = $1").bind(name).execute(&self.pool).await?.rows_affected() > 0)
     }
 
+    // --- devices --------------------------------------------------------
+
+    /// A device signed in (again: its earlier token ends).
+    pub async fn put_device(&self, name: &str, hash: &str) -> R<()> {
+        sqlx::query("insert into devices (name, hash) values ($1, $2) on conflict (name) do update set hash = $2, created = unixepoch(), last_used = null").bind(name).bind(hash).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The device whose token has this hash (and it's used now).
+    pub async fn device_of_token(&self, hash: &str) -> R<Option<String>> {
+        sqlx::query_scalar("update devices set last_used = unixepoch() where hash = $1 returning name").bind(hash).fetch_optional(&self.pool).await
+    }
+
+    /// Names, when signed in and last used.
+    pub async fn devices(&self) -> R<Vec<(String, i64, Option<i64>)>> {
+        sqlx::query_as("select name, created, last_used from devices order by name").fetch_all(&self.pool).await
+    }
+
+    pub async fn revoke_device(&self, name: &str) -> R<bool> {
+        Ok(sqlx::query("delete from devices where name = $1").bind(name).execute(&self.pool).await?.rows_affected() > 0)
+    }
+
     // --- machines -------------------------------------------------------
 
     pub async fn add_machine(&self, name: &str, hash: &str) -> R<()> {

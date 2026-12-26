@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod device;
 pub mod endpoints;
 pub mod machine;
 pub mod mcp;
@@ -31,6 +32,8 @@ pub struct St {
     pub w: Arc<Web>,
     /// Failed logins per address: (count, first in this minute).
     pub attempts: Mutex<HashMap<std::net::IpAddr, (u32, std::time::Instant)>>,
+    /// The whole server, for the requests a device makes over its connection.
+    pub router: std::sync::OnceLock<Router>,
 }
 
 pub type S = Arc<St>;
@@ -46,7 +49,11 @@ pub fn session_of(headers: &axum::http::HeaderMap) -> Option<String> {
 async fn guard(State(s): State<S>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
     // A notification's button carries its own one-time token, a machine its own.
-    if !path.starts_with("/api/") || path == "/api/login" || path == "/api/session" || path == "/api/action" || path.starts_with(machine::PREFIX) {
+    if !path.starts_with("/api/") || path == "/api/login" || path == "/api/session" || path == "/api/action" || path.starts_with(machine::PREFIX) || path.starts_with(device::PREFIX) {
+        return next.run(req).await;
+    }
+    // Made in this process for a signed-in device.
+    if req.extensions().get::<device::Person>().is_some() {
         return next.run(req).await;
     }
     if req.method() != Method::GET && req.method() != Method::HEAD {
@@ -93,15 +100,18 @@ async fn ui(uri: axum::http::Uri) -> Response {
 }
 
 pub fn router(w: Arc<Web>) -> Router {
-    let s: S = Arc::new(St { w, attempts: Default::default() });
+    let s: S = Arc::new(St { w, attempts: Default::default(), router: Default::default() });
     let eps = api::endpoints();
     let mcp = axum::Router::new().nest_service("/mcp", mcp::service(s.clone(), &eps)).layer(axum::middleware::from_fn_with_state(s.clone(), mcp::auth));
-    api::routes(&eps)
+    let all = api::routes(&eps)
         .merge(mcp.with_state(s.clone()))
         .merge(machine::routes())
+        .merge(device::routes())
         .fallback(ui)
         .layer(axum::middleware::from_fn_with_state(s.clone(), guard))
-        .with_state(s)
+        .with_state(s.clone());
+    let _ = s.router.set(all.clone());
+    all
 }
 
 /// The caller's address (behind a reverse proxy: the proxy's, unless it

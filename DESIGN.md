@@ -2,7 +2,7 @@
 
 A resumable coding agent for long-running work on the projects on one machine, built on [subagent-net](../subagent-net) (subnet). You register project folders, start tasks in them (by hand, from cron, from other tasks, or from agents outside over MCP), and watch and steer them in a web interface. Tasks run shell commands (foreground, background, interactive terminals), edit files, work in git worktrees and merge back, and keep notes in a markdown memory per project and a global one.
 
-This document describes reagent as built, except sections marked (planned); the Status section at the end lists what's implemented and what isn't.
+This document describes reagent as built; the Status section at the end lists what's implemented and what isn't.
 
 ## Decisions
 
@@ -318,9 +318,9 @@ Named in: a task's start (`StartTask.locks`, `on_busy`: the web UI's new task fo
 
 **Seen and broken.** The project's **locks** tab lists its locks and the global ones (each holder: a task, a sync round, a merge, a trigger's run, since when; who waits), with a button to break one (the holder is told: a task gets a message). The API: `GET /api/projects/{id}/locks`, `DELETE /api/locks/{project}/{name}` (`project` `global` for a global one); the MCP API's `lock_list`, `lock_break`.
 
-## Machines (planned)
+## Machines
 
-Being built: Order of work, below, says what is done. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
+A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
 
 | | |
 |---|---|
@@ -362,11 +362,13 @@ It's read again when it changes (one that can't be read leaves the limits as the
 
 File tools and working directories stay in the registered folders and `reagent-local`'s own. A command can still reach whatever the user can: only a sandbox would contain it, and there is none.
 
-`reagent-local login <url>` (asks for the token; `http://` to another computer only with `--insecure`), `add [folder]` (`--project <id>` with step 8), `remove`, `list`, `status`, `serve`, `install` and `uninstall` (a systemd user unit, a launchd agent on macOS; restarting it leaves its supervisor, and so the commands, running), `update` (the server's build for this machine, over the machine's token: checked by its sha256, tried, then put in place at once; the service is restarted). The first one is downloaded from the settings page.
+`reagent-local login <url>` (asks for the token; `http://` to another computer only with `--insecure`), `add [folder]` (`--project <id>` with step 8), `remove`, `list`, `status`, `serve`, `stop`, `install` and `uninstall` (a systemd user unit, a launchd agent on macOS; restarting it leaves its supervisor, and so the commands, running), `update` (the server's build for this machine, over the machine's token: checked by its sha256, tried, then put in place at once; the service is restarted). The first one is downloaded from the settings page.
 
 **Tokens.** A machine's token is made in the settings or with `reagent machine add <name>`, shown once, kept hashed (`machines`), revocable (which cuts its connection). It only lets that machine be served: it can't call the API. Nor is it an API token, which counts as an agent outside.
 
-**Terminal interface (later).** `reagent-local` in a folder: the project of that checkout (or an offer to register one), its tasks, a new one, its transcript live, messages, approvals and questions. A client of the web API, not of the runner. It starts tasks in the live checkout, not a worktree, as one expects of a local agent. It acts as the person, so it needs a login of its own: a device token, revocable, accepted by the web API and its live streams.
+**Terminal interface** (`crates/local/src/tui`, ratatui). `reagent-local` alone, in a folder: the project it's registered for, or, asked once, one of reagent's or a new one (without a folder on the server); it becomes the project's checkout here, and `serve` is started apart if none runs (`reagent-local stop` ends it). It shows the project's top-level tasks, the conversation of one as it goes on, and what it waits for: an approval (`y`, `a`: always, `n` and why), a question (an option's number, or words), a merge, a budget. What's typed starts a task (on this machine, told to work in the checkout as it is), answers, or is a message. Text from tasks is stripped of control characters: it can't command the terminal. While reagent can't be reached what's typed is kept.
+
+It's a client of the web API, as the person: signed in once with their password for a token of the device's own (`devices`; `rgd_…`, kept hashed; listed and revoked in the settings; signing in again ends the earlier one; tries counted with the web login's). The token opens only `/api/device/connect`: a WebSocket with requests as JSON lines (`{rid, method, path, body}`, made inside the server as the person) and the live events; not the web API from outside. It's in a file next to the machine's (mode 0600), always denied to the file tools, and a command naming that folder isn't run. A command that sets out to find it could still read it, as it could the person's other files, and then act as them (approve calls, say): who doesn't want that on a machine doesn't sign in there, only serves it.
 
 **Platforms.** Linux x86-64 and arm64 as static musl binaries, macOS arm64 (built on Linux; not yet run on a Mac).
 
@@ -403,7 +405,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 14. (done) Static x86-64 and arm64 builds, `install`, `update`. The runner is complete here.
 15. (done, not yet run on a Mac) macOS build.
 
-*The terminal interface*: device tokens, then the interface; planned in detail once the runner has been used.
+16. (done) The terminal interface: device tokens, then the interface.
 
 ## Web interface
 
@@ -498,6 +500,6 @@ prompts/task.md     the task agent's system prompt
 
 ## Status
 
-Implemented: everything above, except what's marked (planned).
+Implemented: everything above.
 
-Not done (yet): tasks on other machines through `reagent-local`, and its terminal interface (see Machines); Windows; more than one user; notification buttons for a trigger's approval (it's approved in the inbox or on the tab); a persistent worktree for cron entries and triggers (their tasks start in the project folder).
+Not done (yet): `reagent-local` run on a Mac (it's built for them, untried); triggers, services, cron and git sync on other machines than the server; a sandbox for commands there; Windows; more than one user; notification buttons for a trigger's approval (it's approved in the inbox or on the tab); a persistent worktree for cron entries and triggers (their tasks start in the project folder).

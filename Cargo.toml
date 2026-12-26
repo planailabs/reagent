@@ -59,6 +59,9 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = "0.30"
 tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
+ratatui = "0.30"
+textwrap = "0.16"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
