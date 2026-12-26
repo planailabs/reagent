@@ -11,12 +11,14 @@ pub mod services;
 pub mod source;
 pub mod triggers;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+pub use reagent_machine::files::more;
+use reagent_machine::{FileCall, FileOp, Machine, Refused};
 use reagent_store::{Project, Task};
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -32,48 +34,11 @@ pub async fn caller(app: &App, ctx: &RequestContext<RoleServer>) -> Result<(Task
     Ok((t, p))
 }
 
-/// `p` without `.` and `..` (lexically).
-pub fn normalize(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// Resolves symlinks of the part that exists (so a link can't lead out).
-fn real(p: &Path) -> PathBuf {
-    let mut existing = p.to_path_buf();
-    let mut rest = vec![];
-    while !existing.exists() {
-        match (existing.file_name().map(|f| f.to_os_string()), existing.parent()) {
-            (Some(f), Some(parent)) => {
-                rest.push(f);
-                existing = parent.to_path_buf();
-            }
-            _ => return p.to_path_buf(),
-        }
-    }
-    let mut out = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for f in rest.into_iter().rev() {
-        out.push(f);
-    }
-    out
-}
-
-/// A path a task names: relative to its working directory, and inside its
-/// places (its working directory, the project, its persistent worktree, the memories, its scratchpad; skills for
-/// reading), unless a rule with a matching `target` allows it.
-pub async fn resolve(app: &App, t: &Task, p: &Project, tool: &str, path: &str, write: bool) -> Result<PathBuf, String> {
-    let raw = Path::new(path.trim());
-    let full = if raw.is_absolute() { raw.to_path_buf() } else { Path::new(&t.cwd).join(raw) };
-    let full = real(&normalize(&full));
+/// Does a file operation where the task's checkout is. Its path is relative
+/// to the task's working directory, and inside its places (its working
+/// directory, the project, its persistent worktree, the memories, its
+/// scratchpad; skills for reading), unless a rule with a matching `target` allows it.
+pub async fn file(app: &App, t: &Task, p: &Project, tool: &str, op: FileOp) -> Result<String, String> {
     let mut roots = vec![PathBuf::from(&t.cwd), PathBuf::from(&p.path), app.project_memory(p).dir, app.global_memory().dir, app.scratchpad(&t.id)];
     // Its persistent worktree, also while it works in a worktree of its own.
     if let Some(n) = &t.home
@@ -81,19 +46,28 @@ pub async fn resolve(app: &App, t: &Task, p: &Project, tool: &str, path: &str, w
     {
         roots.push(PathBuf::from(h.path));
     }
-    if !write {
+    if !op.writes() {
         roots.extend(app.paths.skills.iter().cloned());
         roots.extend(app.skills_for(Path::new(&t.cwd), p).into_iter().map(|s| s.dir));
     }
-    if roots.iter().map(|r| real(&normalize(r))).any(|r| full.starts_with(&r)) {
-        return Ok(full);
-    }
+    let call = FileCall { cwd: PathBuf::from(&t.cwd), roots, op };
+    let real = match Machine::Here.file(call.clone()).await {
+        Ok(out) => return Ok(out),
+        Err(Refused::Failed(e)) => return Err(e),
+        Err(Refused::Outside(real)) => real,
+    };
     let rules = app.store.rules(&p.slug).await.map_err(|e| e.to_string())?;
-    let shown = full.display().to_string();
+    let shown = real.display().to_string();
     let d = crate::policy::decide(&rules, crate::policy::Action::Deny, &crate::policy::Call { tool, command: None, target: Some(&shown) });
-    match (d.action, d.rule.is_some_and(|r| r.target.is_some())) {
-        (crate::policy::Action::Allow, true) => Ok(full),
-        _ => Err(format!("{shown} is outside the project ({}) and the task's working directory: a rule with a target must allow it", p.path)),
+    let outside = |shown: &str| format!("{shown} is outside the project ({}) and the task's working directory: a rule with a target must allow it", p.path);
+    if d.action != crate::policy::Action::Allow || d.rule.is_none_or(|r| r.target.is_none()) {
+        return Err(outside(&shown));
+    }
+    // Only the place the rule allows: a link changed in between is outside again.
+    match Machine::Here.file(FileCall { roots: vec![real], ..call }).await {
+        Ok(out) => Ok(out),
+        Err(Refused::Failed(e)) => Err(e),
+        Err(Refused::Outside(real)) => Err(outside(&real.display().to_string())),
     }
 }
 
@@ -142,11 +116,6 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .nest_service("/mcp/source", service(source::SourceTools(app.clone())))
         .nest_service("/mcp/hooks", service(crate::hooks::HookTools(app)))
         .layer(axum::middleware::from_fn(auth))
-}
-
-/// A paging note for the end of an answer.
-pub fn more(note: impl std::fmt::Display) -> String {
-    format!("\n[{note}]")
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, schemars, tool, tool_router};
 use serde::Deserialize;
 
-use super::{caller, more, resolve};
+use super::{caller, file, more};
 use crate::app::App;
 
 /// Default time a foreground command may take before it goes on in the background.
@@ -152,7 +152,7 @@ pub struct PtyId {
 }
 
 async fn place(app: &App, t: &Task, p: &Project, tool: &str, cwd: Option<&str>) -> Result<String, String> {
-    Ok(resolve(app, t, p, tool, cwd.unwrap_or("."), false).await?.display().to_string())
+    file(app, t, p, tool, reagent_machine::FileOp::Locate(cwd.unwrap_or(".").into())).await
 }
 
 /// What a task's commands get: the project's env, its secrets, reagent's PATH, who it is, its scratchpad (also as TMPDIR, TMP, TEMP).

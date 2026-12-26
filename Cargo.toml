@@ -7,6 +7,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+reagent-machine = { path = "crates/machine" }
 reagent-store = { path = "crates/store" }
 reagent-supervisor = { path = "crates/supervisor" }
 reagent-tools = { path = "crates/tools" }

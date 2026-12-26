@@ -2,7 +2,6 @@
 //! servers), the hooks subnet asks, memory, skills, worktrees and policy.
 
 pub mod config;
-pub mod edit;
 pub mod evaluator;
 pub mod git;
 pub mod memory;
@@ -28,3 +27,5 @@ pub mod source;
 pub mod sweeper;
 pub mod templates;
 pub mod triggers;
+
+pub use reagent_machine::edit;

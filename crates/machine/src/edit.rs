@@ -2,9 +2,9 @@
 //! append / insert / delete by lines or an exact passage (a passage must be
 //! there exactly once). Lines count from 1.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     /// `old` becomes `new` (the default when `old` is given).
@@ -17,7 +17,7 @@ pub enum Op {
     Delete,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Edit {
     /// replace (with old/new), append, insert or delete.
     pub op: Option<Op>,
