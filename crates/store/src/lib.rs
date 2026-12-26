@@ -247,6 +247,15 @@ pub struct Task {
     pub locks: Json<Vec<String>>,
 }
 
+/// Another machine of the person's, served by its reagent-local.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, sqlx::FromRow)]
+pub struct MachineRow {
+    pub name: String,
+    pub created: i64,
+    /// When it last connected.
+    pub last_seen: Option<i64>,
+}
+
 impl Task {
     /// Its title, or "untitled task" before it has one (a task started
     /// without one names itself with tasks.task_title).
@@ -1679,6 +1688,26 @@ impl Store {
 
     pub async fn revoke_api_token(&self, name: &str) -> R<bool> {
         Ok(sqlx::query("delete from api_tokens where name = $1").bind(name).execute(&self.pool).await?.rows_affected() > 0)
+    }
+
+    // --- machines -------------------------------------------------------
+
+    pub async fn add_machine(&self, name: &str, hash: &str) -> R<()> {
+        sqlx::query("insert into machines (name, hash) values ($1, $2)").bind(name).bind(hash).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// The machine whose token has this hash (and it's seen now).
+    pub async fn machine_of_token(&self, hash: &str) -> R<Option<String>> {
+        sqlx::query_scalar("update machines set last_seen = unixepoch() where hash = $1 returning name").bind(hash).fetch_optional(&self.pool).await
+    }
+
+    pub async fn machines(&self) -> R<Vec<MachineRow>> {
+        sqlx::query_as("select name, created, last_seen from machines order by name").fetch_all(&self.pool).await
+    }
+
+    pub async fn revoke_machine(&self, name: &str) -> R<bool> {
+        Ok(sqlx::query("delete from machines where name = $1").bind(name).execute(&self.pool).await?.rows_affected() > 0)
     }
 
     // --- MCP servers ----------------------------------------------------

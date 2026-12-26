@@ -84,6 +84,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TokenCmd,
     },
+    /// Your other machines: a token each, for the reagent-local that serves it.
+    Machine {
+        #[command(subcommand)]
+        cmd: MachineCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -544,6 +549,15 @@ enum TokenCmd {
     /// Make a token (printed once).
     Add { name: String },
     List,
+    Revoke { name: String },
+}
+
+#[derive(Subcommand)]
+enum MachineCmd {
+    /// Add a machine: its token (printed once).
+    Add { name: String },
+    List,
+    /// Its token stops working.
     Revoke { name: String },
 }
 
@@ -1135,6 +1149,29 @@ async fn run(cmd: Cmd, data: PathBuf) -> anyhow::Result<()> {
                 }
                 TokenCmd::Revoke { name } => {
                     anyhow::ensure!(store.revoke_api_token(&name).await?, "no token called {name:?}");
+                    println!("revoked {name}");
+                }
+            }
+            Ok(())
+        }
+        Cmd::Machine { cmd } => {
+            std::fs::create_dir_all(&data)?;
+            let store = reagent_store::Store::open(&data.join("reagent.db")).await?;
+            match cmd {
+                MachineCmd::Add { name } => {
+                    reagent_machine::check_name(&name).map_err(anyhow::Error::msg)?;
+                    let token = reagent_web::auth::machine_token();
+                    store.add_machine(&name, &reagent_web::auth::token_hash(&token)).await.map_err(|_| anyhow::anyhow!("there's a machine called {name:?}: revoke it first"))?;
+                    println!("{token}");
+                    eprintln!("for the reagent-local on {name}; it isn't shown again");
+                }
+                MachineCmd::List => {
+                    for m in store.machines().await? {
+                        println!("{}\tmade {}\tlast connected {}", m.name, m.created, m.last_seen.map(|u| u.to_string()).unwrap_or("never".into()));
+                    }
+                }
+                MachineCmd::Revoke { name } => {
+                    anyhow::ensure!(store.revoke_machine(&name).await?, "no machine called {name:?}");
                     println!("revoked {name}");
                 }
             }

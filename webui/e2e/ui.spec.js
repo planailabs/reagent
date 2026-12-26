@@ -333,6 +333,24 @@ test("an API token is made and revoked", async ({ page }) => {
   expect(denied.status()).toBe(401);
 });
 
+test("a machine is added, its token shown once, and revoked", async ({ page }) => {
+  await page.goto("/#/settings");
+  const box = page.getByLabel("machines", { exact: true });
+  await box.getByLabel("machine name").fill("Server!");
+  await box.getByRole("button", { name: "add a machine" }).click();
+  await expect(box.getByRole("alert")).toContainText("lowercase letters");
+  await box.getByLabel("machine name").fill("laptop");
+  await box.getByRole("button", { name: "add a machine" }).click();
+  await expect(box.getByLabel("new machine token")).toContainText("rgm_");
+  await expect(box.locator("tr", { hasText: "laptop" })).toContainText("never");
+  await page.reload();
+  await expect(box.locator("tr", { hasText: "laptop" })).toBeVisible();
+  await expect(page.locator("body")).not.toContainText("rgm_");
+  page.once("dialog", (d) => d.accept());
+  await box.locator("tr", { hasText: "laptop" }).getByRole("button", { name: "revoke" }).click();
+  await expect(box.locator("tr", { hasText: "laptop" })).toHaveCount(0);
+});
+
 test("an MCP server is added, reported and removed", async ({ page }) => {
   await page.goto("/#/mcp");
   const every = page.getByLabel("mcp servers for every task");

@@ -20,6 +20,20 @@ use git::{Found, GitOp, Merged, WorkState};
 pub use host::{Exec, Host, Lines, Terminal};
 use reagent_supervisor::{self as sup, JobMeta, PtyMeta};
 
+/// The machine reagent itself runs on, where a machine is named.
+pub const SERVER: &str = "server";
+
+/// Checks a name for another machine (it goes in front of its jobs' ids: `laptop:j12`).
+pub fn check_name(name: &str) -> Result<(), String> {
+    if name == SERVER {
+        return Err(format!("{SERVER:?} is the machine reagent runs on"));
+    }
+    if name.is_empty() || name.len() > 40 || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(format!("{name:?}: a machine's name is lowercase letters, digits and - (at most 40)"));
+    }
+    Ok(())
+}
+
 /// Where a checkout is.
 #[derive(Clone)]
 pub enum Machine {
@@ -140,5 +154,16 @@ impl Machine {
 
     pub async fn remove_worktree(&self, r: git::Remove) -> Result<(), String> {
         self.git(GitOp::Remove(r)).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn machine_names() {
+        assert!(super::check_name("laptop-2").is_ok());
+        for bad in ["", "server", "Laptop", "a:b", "a b", &"x".repeat(41)] {
+            assert!(super::check_name(bad).is_err(), "{bad}");
+        }
     }
 }

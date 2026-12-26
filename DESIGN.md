@@ -320,7 +320,7 @@ Named in: a task's start (`StartTask.locks`, `on_busy`: the web UI's new task fo
 
 ## Machines (planned)
 
-Not built yet; Order of work, below, is the plan. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
+Being built: Order of work, below, says what is done; until step 9 no task runs anywhere but on the server. A project's tasks can run on another of the person's machines (a laptop, a workstation) instead of the server. The agent loop, the policy, the evaluator, the memory and reagent.db stay on the server; the files, the commands, the terminals and git are the machine's. `reagent-local`, one binary there, connects out to reagent (so it works behind NAT) and serves the machine. Later it's also a terminal interface to reagent.
 
 | | |
 |---|---|
@@ -380,7 +380,7 @@ One commit each (with its tests, and this document), every one leaving reagent w
 
 *The runner*
 
-5. `machines` (migration), tokens, `reagent machine add|list|revoke`, the settings page's list.
+5. (done) `machines` (migration), tokens, `reagent machine add|list|revoke`, the settings page's list.
 6. `/api/machine/connect`, `Machine::Remote`, `dial`; tested with both ends in one process.
 7. `crates/local`: `login`, `add`, `remove`, `list`, `status`, `serve`, the config and its limits.
 
@@ -467,7 +467,7 @@ notify {
 
 ## CLI
 
-`reagent [--data <dir>] up [--listen <addr>]`, `supervisor [--stop]`, `passwd [--password-stdin]`, `status`, `mcp add|list|remove`, `secret set|list|get|remove`, `trigger add|list|remove|enable|disable|run|move|approve`, `task design`, `task proposal`, `token add|list|revoke`, `worktree list|add|adopt|set|status|diff|merge|remove <project> …`, `service add|list|remove|start|stop|restart|logs|move|approve --project <id>`, `sync list|set|run --project <id> [--worktree <name>]`, `task start --worktree <name>`.
+`reagent [--data <dir>] up [--listen <addr>]`, `supervisor [--stop]`, `passwd [--password-stdin]`, `status`, `mcp add|list|remove`, `secret set|list|get|remove`, `trigger add|list|remove|enable|disable|run|move|approve`, `task design`, `task proposal`, `token add|list|revoke`, `machine add|list|revoke`, `worktree list|add|adopt|set|status|diff|merge|remove <project> …`, `service add|list|remove|start|stop|restart|logs|move|approve --project <id>`, `sync list|set|run --project <id> [--worktree <name>]`, `task start --worktree <name>`.
 
 ## Building
 

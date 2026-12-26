@@ -244,3 +244,24 @@ async fn services_over_the_api() {
     assert!(c.delete(format!("{base}/api/services/site/web")).send().await.unwrap().status().is_success());
     assert!(!r.project.path().join(".agents/services/web").exists());
 }
+
+#[tokio::test]
+async fn a_machine_s_token_opens_nothing_else() {
+    let r = start().await;
+    let (c, base) = logged_in(&r).await;
+    for bad in ["server", "My Laptop", ""] {
+        assert_eq!(c.post(format!("{base}/api/machines")).json(&json!({"name": bad})).send().await.unwrap().status(), 400, "{bad}");
+    }
+    let made = post(&c, format!("{base}/api/machines"), json!({"name": "laptop"})).await;
+    let token = made["token"].as_str().unwrap();
+    assert!(token.starts_with("rgm_"));
+    assert_eq!(c.post(format!("{base}/api/machines")).json(&json!({"name": "laptop"})).send().await.unwrap().status(), 409);
+    let list = get(&c, format!("{base}/api/machines")).await;
+    assert_eq!((list[0]["name"].as_str(), list[0].get("hash")), (Some("laptop"), None), "{list}");
+    // Neither the API nor the MCP API takes it.
+    let bare = reqwest::Client::new();
+    assert_eq!(bare.get(format!("{base}/api/machines")).bearer_auth(token).send().await.unwrap().status(), 401);
+    assert_eq!(bare.post(format!("{base}/mcp")).bearer_auth(token).json(&json!({})).send().await.unwrap().status(), 401);
+    assert!(c.delete(format!("{base}/api/machines/laptop")).send().await.unwrap().status().is_success());
+    assert_eq!(get(&c, format!("{base}/api/machines")).await, json!([]));
+}

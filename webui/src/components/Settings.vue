@@ -7,6 +7,7 @@ import NotifyChannels from "./NotifyChannels.vue";
 import Plugins from "./Plugins.vue";
 import Templates from "./Templates.vue";
 import Sweeper from "./Sweeper.vue";
+import Machines from "./Machines.vue";
 
 const config = ref(null);
 const push = ref("");
@@ -189,6 +190,8 @@ onMounted(() => {
       the token for <span class="hi">{{ newToken.name }}</span> (shown only now): <code>{{ newToken.token }}</code>
       <div class="dim">send it as <code>Authorization: Bearer …</code></div>
     </div>
+    <h2>machines <span class="dim">(other computers of yours for tasks to work on; in the making: nothing connects yet)</span></h2>
+    <Machines />
     <h2>global memory</h2>
     <Memory scope="global" />
   </section>

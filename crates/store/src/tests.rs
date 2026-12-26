@@ -92,6 +92,14 @@ async fn cron_settings_sessions_and_notifications() {
     assert!(s.api_tokens().await.unwrap()[0].2.is_some(), "last used");
     assert!(s.revoke_api_token("ci").await.unwrap());
     assert_eq!(s.api_token("h1").await.unwrap(), None);
+    s.add_machine("laptop", "m1").await.unwrap();
+    assert!(s.add_machine("laptop", "m2").await.is_err(), "one token per machine");
+    assert_eq!(s.machines().await.unwrap()[0].last_seen, None);
+    assert_eq!(s.machine_of_token("m1").await.unwrap().as_deref(), Some("laptop"));
+    assert_eq!((s.api_token("m1").await.unwrap(), s.machine_of_token("h1").await.unwrap()), (None, None), "neither is the other");
+    assert!(s.machines().await.unwrap()[0].last_seen.is_some());
+    assert!(s.revoke_machine("laptop").await.unwrap() && !s.revoke_machine("laptop").await.unwrap());
+    assert_eq!(s.machine_of_token("m1").await.unwrap(), None);
     let n = s.add_notification("done", None, "Fix", "fixed").await.unwrap();
     s.mark_seen(n).await.unwrap();
     assert!(s.notifications(10).await.unwrap()[0].seen);

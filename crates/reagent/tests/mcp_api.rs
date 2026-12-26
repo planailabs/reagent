@@ -81,7 +81,7 @@ async fn another_agent_starts_and_follows_a_task_with_a_token() {
     assert!(!call(&c, "secret_set", json!({"name": "KEY", "value": "hunter2"})).await.0);
     let (_, l) = call(&c, "secret_list", json!({})).await;
     assert!(l.contains("KEY") && !l.contains("hunter2"), "{l}");
-    assert!(!tools.iter().any(|t| t.contains("token")), "{tools:?}");
+    assert!(!tools.iter().any(|t| t.contains("token") || t.contains("machine")), "{tools:?}");
     // Revoked: no more.
     r.run.app.store.revoke_api_token("outside").await.unwrap();
     assert!(client(&r.run.web_url, token).await.is_err());

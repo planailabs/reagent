@@ -67,6 +67,8 @@ pub fn routes(eps: &Endpoints) -> Router<S> {
         .route("/api/action", post(action))
         .route("/api/tokens", get(tokens).post(add_token))
         .route("/api/tokens/{name}", delete(revoke_token))
+        .route("/api/machines", get(machines).post(add_machine))
+        .route("/api/machines/{name}", delete(revoke_machine))
         .route("/api/mcp/{name}/oauth", post(oauth_start))
         .route("/oauth/callback", get(oauth_callback))
         .merge(eps.routes())
@@ -1558,6 +1560,25 @@ async fn add_token(State(s): State<S>, Json(n): Json<Name>) -> R {
 
 async fn revoke_token(State(s): State<S>, Path(name): Path<String>) -> R {
     Ok(Json(json!({"revoked": db(s.w.app.store.revoke_api_token(&name).await)?})))
+}
+
+// --- machines (the person's only) --------------------------------------------
+
+async fn machines(State(s): State<S>) -> R {
+    Ok(Json(json!(db(s.w.app.store.machines().await)?)))
+}
+
+/// Another machine: its token, shown once.
+async fn add_machine(State(s): State<S>, Json(n): Json<Name>) -> R {
+    let name = n.name.trim();
+    reagent_machine::check_name(name)?;
+    let token = auth::machine_token();
+    s.w.app.store.add_machine(name, &auth::token_hash(&token)).await.map_err(|_| E(StatusCode::CONFLICT, format!("there's a machine called {name:?}: revoke it first")))?;
+    Ok(Json(json!({"name": name, "token": token})))
+}
+
+async fn revoke_machine(State(s): State<S>, Path(name): Path<String>) -> R {
+    Ok(Json(json!({"revoked": db(s.w.app.store.revoke_machine(&name).await)?})))
 }
 
 // --- jobs and terminals ---------------------------------------------------

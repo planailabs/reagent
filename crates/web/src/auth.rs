@@ -20,6 +20,11 @@ pub fn new_token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// A new token for a machine's reagent-local.
+pub fn machine_token() -> String {
+    format!("rgm_{}", new_token())
+}
+
 /// What's kept of a token: its sha256.
 pub fn token_hash(t: &str) -> String {
     use sha2::Digest;
