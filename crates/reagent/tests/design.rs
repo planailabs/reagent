@@ -84,7 +84,8 @@ async fn an_agent_has_its_subtasks_work_designed() {
     r.push("Lead", |_| call("c1", "tasks.prompt_design", json!({"goal": "fix the greeting"})));
     r.push("Lead", |b| {
         assert!(last_result(b).starts_with("design task "), "{}", last_result(b));
-        text("waiting for the design")
+        // A quick design's report is here already: there's no turn after this one.
+        text(if all_text(b).contains("Fix the greeting in a.txt.") { "got it" } else { "waiting for the design" })
     });
     r.push("Design: fix the greeting", |b| {
         let all = all_text(b);
